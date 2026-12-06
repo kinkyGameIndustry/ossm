@@ -37,9 +37,17 @@ without this feature) or in **home WiFi** mode. It starts in, in order:
 
 ### From The M5 Remote
 
-With the [M5 remote fork](https://github.com/kinkyGameIndustry/OSSM-M5-Remote) the remote chooses:
-tick *Home WiFi* in its settings to send its home WiFi to the machine, untick it for direct.
-The remote joins the same network, so ESP-NOW keeps working on the router's channel.
+With the [M5 remote fork](https://github.com/kinkyGameIndustry/OSSM-M5-Remote/tree/home-wifi-channel#home-wifi-optional)
+the remote chooses: tick *WiFi* in its settings and press Save to send its home WiFi to the
+machine, untick it for direct. The remote joins the same network, so ESP-NOW keeps working on
+the router's channel.
+
+| 1. Tick WiFi, Save | 2. Paired, sent | 3. Connected |
+|---|---|---|
+| <img src="https://raw.githubusercontent.com/kinkyGameIndustry/OSSM-M5-Remote/home-wifi-channel/image/wifi/2-settings-direct.png" width="240"> | <img src="https://raw.githubusercontent.com/kinkyGameIndustry/OSSM-M5-Remote/home-wifi-channel/image/wifi/4-settings-joining.png" width="240"> | <img src="https://raw.githubusercontent.com/kinkyGameIndustry/OSSM-M5-Remote/home-wifi-channel/image/wifi/5-settings-connected.png" width="240"> |
+| Within 2 minutes after the machine was switched on | The link is encrypted before the password is sent | The address of the live viewer |
+
+See the remote's README for every step.
 
 Any BLE client can do the same with the OSSM BLE service (`522b443a-4f53-534d-0001-420badbabe69`):
 
@@ -85,12 +93,44 @@ The device sends the DHCP hostname `ossm`, so depending on your router it may al
 
 ## Live Viewer
 
-Open `http://<ip>/`:
+Open `http://<ip>/` (the address the remote or the log shows). The screenshots below are
+taken from `just telemetry-mock`.
 
-- **Live** follows the machine: a drawing of the machine, a chart of the last 10 seconds, the
-  pattern and settings chosen with the remote, and the *expected trajectory* for those settings.
-- **Preview** lets you pick a pattern and settings to see their expected trajectory and play it
-  back. This does **not** change the machine.
+### 1. Live
+
+Follows the machine: a drawing of the machine with the stroke range, a chart of the last 10
+seconds, the pattern and settings chosen with the remote (read-only here), and the *expected
+trajectory* for those settings.
+
+![Live mode](images/websocket-telemetry/1-live.png)
+
+### 2. Units And Series
+
+*Relative* shows fractions of the machine range like the web simulator, *Absolute* shows mm.
+Tick *Velocity* or *Acceleration* to add them to the charts.
+
+![Absolute units with velocity](images/websocket-telemetry/2-live-absolute-velocity.png)
+
+### 3. Preview
+
+Pick any pattern and settings to see the expected trajectory, and play it back on the drawing.
+This does **not** change the machine.
+
+![Preview of Knot](images/websocket-telemetry/3-preview-knot.png)
+
+Patterns that change over time show it over the chosen duration, e.g. Deeper:
+
+![Preview of Deeper over 30 s](images/websocket-telemetry/4-preview-deeper.png)
+
+### 4. Dark Mode And Phones
+
+The viewer follows the system theme (◐ switches it) and works on phones.
+
+| Dark | Phone |
+|---|---|
+| ![Dark mode](images/websocket-telemetry/5-live-dark.png) | <img src="images/websocket-telemetry/6-phone.png" width="260"> |
+
+### Expected Trajectory
 
 The expected trajectory is calculated in the browser by the pattern engine compiled to WebAssembly
 (`bindings/trajectory-recorder`, the same code as the web simulator's chart). It is embedded in the
