@@ -30,6 +30,8 @@ websocket = [
     "dep:heapless",
     "esp-radio/coex",
     "ble-remote/provisioning",
+    # The status LED shows WiFi, the WiFi setup window and app control
+    "status-indicator?/hints",
 ]
 
 [[bin]]

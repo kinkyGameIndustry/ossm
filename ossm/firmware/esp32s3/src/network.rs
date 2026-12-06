@@ -9,7 +9,7 @@
 //! machine is not moving.
 
 use core::fmt::Write as _;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use ble_remote::provisioning::{self, WifiMode};
 use embassy_executor::Spawner;
@@ -44,8 +44,20 @@ const HOME_WIFI_TIMEOUT: Duration = Duration::from_secs(30);
 /// Sockets for the telemetry server plus one for DHCP.
 const SOCKETS: usize = web_telemetry::SOCKETS + 1;
 
-/// Whether the current mode is [`WifiMode::Home`].
-static HOME_MODE: AtomicBool = AtomicBool::new(false);
+/// What the connection task is doing: one of the `MODE_*` values.
+static MODE: AtomicU8 = AtomicU8::new(MODE_DIRECT);
+const MODE_DIRECT: u8 = 0;
+/// Joining or connected to the home WiFi.
+const MODE_HOME: u8 = 1;
+/// The home WiFi was not reachable: direct until the next restart.
+const MODE_UNAVAILABLE: u8 = 2;
+
+/// Whether remotes may change the WiFi settings right now.
+static SETUP_OPEN: AtomicBool = AtomicBool::new(false);
+
+fn home_mode() -> bool {
+    MODE.load(Ordering::Acquire) == MODE_HOME
+}
 
 /// The mode to start in.
 pub fn initial_mode(store: Option<&mut WifiStore>) -> WifiMode {
@@ -133,6 +145,8 @@ pub fn start(
     spawner.must_spawn(net_task(runner));
     spawner.must_spawn(status_task(stack));
     spawner.must_spawn(provisioning_window_task(motion.clone()));
+    #[cfg(feature = "indicator-ws2812b")]
+    spawner.must_spawn(led_hints_task(stack));
 
     // New at every start; paired remotes read it over BLE (e.g. as a QR code)
     let code = control_code(&rng);
@@ -212,13 +226,13 @@ async fn connection_task(
     loop {
         let next = match &mode {
             WifiMode::Direct => {
-                HOME_MODE.store(false, Ordering::Release);
+                MODE.store(MODE_DIRECT, Ordering::Release);
                 provisioning::set_status("direct");
                 info!("WiFi: direct mode, ESP-NOW on channel {}", DIRECT_CHANNEL);
                 wait_for_new_mode(&mode, &mut unsaved, store, &motion).await
             }
             WifiMode::Home { ssid, password } => {
-                HOME_MODE.store(true, Ordering::Release);
+                MODE.store(MODE_HOME, Ordering::Release);
                 provisioning::set_status("home:connecting");
                 if let Err(err) = controller.set_config(&client_config(ssid, password)) {
                     error!("Invalid WiFi configuration: {:?}", err);
@@ -237,7 +251,7 @@ async fn connection_task(
                             "WiFi '{}' not reachable, using direct mode until the next restart",
                             ssid
                         );
-                        HOME_MODE.store(false, Ordering::Release);
+                        MODE.store(MODE_UNAVAILABLE, Ordering::Release);
                         provisioning::set_status("home:unavailable");
                         if let Err(err) = esp_now.set_channel(DIRECT_CHANNEL) {
                             warn!("Could not set the ESP-NOW channel: {:?}", err);
@@ -348,10 +362,13 @@ async fn provisioning_window_task(motion: MotionObserver) {
         PROVISIONING_WINDOW.as_secs()
     );
     while Instant::now() < end {
-        provisioning::set_allowed(!is_moving(&motion));
+        let allowed = !is_moving(&motion);
+        provisioning::set_allowed(allowed);
+        SETUP_OPEN.store(allowed, Ordering::Release);
         Timer::after_millis(200).await;
     }
     provisioning::set_allowed(false);
+    SETUP_OPEN.store(false, Ordering::Release);
     info!("WiFi settings locked until the next restart");
 }
 
@@ -361,13 +378,42 @@ async fn status_task(stack: Stack<'static>) {
     loop {
         stack.wait_config_up().await;
         if let Some(config) = stack.config_v4() {
-            if HOME_MODE.load(Ordering::Acquire) {
+            if home_mode() {
                 let mut status: String<32> = String::new();
                 let _ = write!(status, "home:{}", config.address.address());
                 provisioning::set_status(&status);
             }
         }
         stack.wait_config_down().await;
+    }
+}
+
+/// Shows the WiFi link, the setup window and app control on the status LED.
+/// Runs on core 0 next to the indicator; the LED policy decides how much of
+/// it to show (never over an active machine state or a fault).
+#[cfg(feature = "indicator-ws2812b")]
+#[embassy_executor::task]
+async fn led_hints_task(stack: Stack<'static>) {
+    use status_indicator::hints::{self, Hints, Link};
+
+    loop {
+        let link = match MODE.load(Ordering::Acquire) {
+            MODE_HOME
+                if stack.is_config_up()
+                    && matches!(esp_radio::wifi::sta_state(), WifiStaState::Connected) =>
+            {
+                Link::Connected
+            }
+            MODE_HOME => Link::Connecting,
+            MODE_UNAVAILABLE => Link::Unavailable,
+            _ => Link::Off,
+        };
+        hints::set(Hints {
+            link,
+            setup_open: SETUP_OPEN.load(Ordering::Acquire),
+            app_control: web_telemetry::control::controller().is_some(),
+        });
+        Timer::after_millis(100).await;
     }
 }
 
