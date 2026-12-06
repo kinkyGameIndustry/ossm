@@ -5,9 +5,13 @@ real time, so apps (web, mobile, desktop, VR, ...) can show a visualisation that
 machine is doing. It also serves a live viewer in the style of the
 [web simulator](https://web-tools.ossm.rs/simulator).
 
-Watching is open to anyone on your network. **Controlling** the machine from the viewer or an
-app needs a code that is new at every start and only readable by a paired remote, see
-[Control](#control).
+Besides the motion, apps get live readings of the settings and the machine status: motor,
+calibration (homing), faults, torque limit and connections.
+
+The connection is **encrypted and authenticated**: only apps that know the machine's access key
+can connect, and nobody else on the network can read or change the messages, see
+[Security](#security). **Controlling** the machine also needs a code that is new at every start,
+see [Control](#control).
 
 Supported on the ESP32-S3 firmware (`ossm-alt`, `waveshare`, `seeed-xiao`).
 
@@ -43,7 +47,7 @@ the remote chooses: tick *WiFi* in its settings and press Save to send the netwo
 untick it for direct. The network is set up on the remote (from a phone, or in
 `src/wifi_secrets.h`). The remote stays on the same network, so ESP-NOW keeps working on the
 router's channel. It also reads the machine's pattern list (so it offers every pattern) and shows
-the viewer address with the control code as a QR code.
+the viewer address with the access key and the control code as a QR code.
 
 | 1. Tick WiFi, Save | 2. Paired, sent | 3. Connected | 4. Viewer QR code |
 |---|---|---|---|
@@ -59,6 +63,7 @@ Any BLE client can do the same with the OSSM BLE service (`522b443a-4f53-534d-00
 | `522b443a-4f53-534d-4000-420badbabe69` | write (encrypted link only) | `[1][mode][ssid length][ssid][password length][password]`, mode 0 = direct (only `[1][0]`), 1 = home WiFi. UTF-8, SSID ≤ 32 and password ≤ 64 bytes |
 | `522b443a-4f53-534d-4010-420badbabe69` | read                        | `direct`, `home:connecting`, `home:<ip address>` or `home:unavailable` |
 | `522b443a-4f53-534d-4020-420badbabe69` | read (encrypted link only)  | The 6 digit control code, see [Control](#control) |
+| `522b443a-4f53-534d-4030-420badbabe69` | read (encrypted link only)  | The WebSocket access key (43 characters), see [Security](#security) |
 
 Writes are rejected with:
 
@@ -99,7 +104,93 @@ It also sends the DHCP hostname `ossm`, so depending on your router `ossm`, `oss
   The M5 remote must be on the same channel, which the M5 remote fork takes care of. The BLE
   remote is not affected.
 - Up to 3 clients at the same time (`MAX_CLIENTS` in `ossm/crates/web-telemetry`).
-- Anyone on the same network can watch. Controlling needs the control code.
+- Only clients with the access key can connect. Controlling also needs the control code.
+
+## Security
+
+Everything on the WebSocket is protected:
+
+| Threat | Protection |
+|---|---|
+| Someone else on the network connects | Needs the **access key** (32 random bytes). Without it the machine closes the connection (code `4001`) after a 1 s delay |
+| Someone reads the traffic (e.g. a shared network) | Every message is **encrypted** (ChaCha20-Poly1305). The key itself is never sent |
+| Someone changes or injects messages | Every message is **authenticated**; one that does not decrypt ends the connection |
+| Recorded traffic is replayed | Fresh random salts per connection, and a message counter per direction |
+| A viewer or app takes over the machine | Needs the **control code** as well, one controller at a time, stops when it goes quiet, see [Control](#control) |
+
+### The Access Key
+
+The machine makes a random key at its first start and stores it in flash, so it stays the same
+across restarts. To get it:
+
+- **M5 remote**: its viewer QR code is a link with the key and the control code,
+  `http://192.168.1.42/#key=<key>&code=042137`. The part after `#` never leaves the phone.
+- **Serial log** at every start: `WebSocket access key: kq3V8xZ0pL2m…` (whoever can read it has
+  the machine at hand anyway).
+- **BLE**: characteristic `…4030`, readable over an encrypted (paired) link only.
+- **Your own**: build with `OSSM_WS_KEY=<43 characters base64url>` (e.g. in `.env`), handy for
+  developing apps. Make one with `python3 -c "import os,base64;print(base64.urlsafe_b64encode(os.urandom(32)).rstrip(b'=').decode())"`.
+
+The viewer asks for the key if the address does not contain it, and remembers it in the browser
+once the machine accepted it (*🔑 Key* changes it). A new key: erase the flash (`espflash
+erase-flash`) and flash again, or build with another `OSSM_WS_KEY`.
+
+### Handshake
+
+After the WebSocket upgrade:
+
+1. The machine sends, as text:
+   `{"type":"handshake","protocol":2,"cipher":"chacha20-poly1305","salt":"<16 random bytes, base64>"}`
+2. The client answers, as text, with its own 16 random bytes and a proof that it knows the key:
+   `{"type":"handshake","salt":"<base64>","proof":"<base64>"}` where
+   `proof = HMAC-SHA256(key, "ossm-ws-v2 client" || server salt || client salt)`.
+   A wrong proof is answered with `{"type":"handshake","ok":false}` and close code `4001`.
+3. Both derive the session keys:
+   `HKDF-SHA256(ikm = key, salt = server salt || client salt, info = "ossm-ws-v2 keys", 64 bytes)`.
+   Bytes 0–31 encrypt machine → client, bytes 32–63 client → machine.
+4. From now on **every message is a binary frame**: the JSON message encrypted with
+   ChaCha20-Poly1305 (RFC 8439, no associated data) as `ciphertext || 16 byte tag`. The 12 byte
+   nonce is 4 zero bytes followed by a message counter (64 bit little endian), starting at 0 and
+   separate for each direction. The first message from the machine is `hello`: if it decrypts,
+   the client knows it talks to the machine. Plain text frames are no longer accepted.
+
+Ready-made implementations, all checked against the same test values:
+
+| Language | File | Notes |
+|---|---|---|
+| JavaScript | [`ossm-secure.js`](../ossm/crates/web-telemetry/assets/ossm-secure.js) (also served at `http://ossm.local/ossm-secure.js`) | No dependencies; works on `http://` pages, where browsers do not offer WebCrypto |
+| Python | [`scripts/ossm_secure.py`](../scripts/ossm_secure.py) | Standard library only |
+| Rust | [`web-telemetry/src/secure.rs`](../ossm/crates/web-telemetry/src/secure.rs) | `no_std`; RustCrypto |
+
+Other platforms have the parts built in (e.g. CryptoKit on iOS, `javax.crypto` on Android,
+`cryptography` in Python, `crypto` in Node.js).
+
+[`scripts/ossm-client.py`](../scripts/ossm-client.py) is a complete example app:
+
+```sh
+python3 scripts/ossm-client.py ws://ossm.local/ws --key <access key>
+python3 scripts/ossm-client.py ws://ossm.local/ws --key <access key> --code 042137 --play 0
+```
+
+```
+Connected. Range 10.0-190.0 mm, 100 samples/s, 16 patterns
+status: motor disabled, calibration not_homed (0x, last 0 ms), fault None, torque 100%, clients 1, control free
+settings: idle pattern None, speed 0.40, depth 0.80, stroke 0.60, sensation 0.00
+In control
+status: motor enabled, calibration homing (0x, last 0 ms), fault None, torque 100%, clients 1, control you
+status: motor moving, calibration homed (1x, last 2000 ms), fault None, torque 100%, clients 1, control you
+position  109.5 mm  velocity   227.2 mm/s  target  154.0 mm  (moving)
+```
+
+### Limits
+
+- The viewer page itself comes from the machine over plain `http://`: someone who can *change*
+  your network traffic could change the page. Apps with their own copy of the client code are not
+  affected. On your own home network this is not a practical concern.
+- Whoever has the key (or a photo of the QR code) can watch; give the link only to people you
+  trust, and make a new key if it leaked. Control additionally needs the code, which changes at
+  every start.
+- The key is stored unencrypted in the machine's flash: someone with physical access can read it.
 
 ## Live Viewer
 
@@ -157,15 +248,23 @@ just telemetry-mock        # http://localhost:8080/ and ws://localhost:8080/ws
 ```
 
 `scripts/telemetry-mock.py` serves the viewer and emulates the stream with a simulated stroke,
-including control with the code `123456` (http://localhost:8080/#code=123456; `--code` to change
-it), using only the Python standard library. Alternatively flash a build with the simulated motor:
+including the encryption, a simulated calibration (2 s of homing before the first pattern) and
+control with the code `123456`, using only the Python standard library. It prints links with a
+random access key; `--key` and `--code` fix them:
+
+```
+16 patterns. Stream: ws://localhost:8080/ws
+Access key: BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc
+Viewer:      http://localhost:8080/#key=BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc
+With control: http://localhost:8080/#key=BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc&code=123456
+``` Alternatively flash a build with the simulated motor:
 `just flash ossm-alt sim`.
 
 ## Protocol
 
-Connect to `ws://<ip>/ws` (or `ws://ossm.local/ws`). All messages are JSON text frames. The
-device sends `hello`, `motion` and `state`; messages from the client are described under
-[Control](#control).
+Connect to `ws://<ip>/ws` (or `ws://ossm.local/ws`) and do the [handshake](#handshake). After
+that every message is JSON, encrypted in a binary frame. The machine sends `hello`, `motion`,
+`state` and `status`; messages from the client are described under [Control](#control).
 
 ### `hello`
 
@@ -174,7 +273,7 @@ Sent once, right after connecting.
 ```json
 {
   "type": "hello",
-  "protocol": 1,
+  "protocol": 2,
   "rateHz": 100,
   "minPosition": 10.0,
   "maxPosition": 190.0,
@@ -202,7 +301,7 @@ Sent on every motion controller update (100 times per second): the position that
 the motor in that update. The motor follows it closely.
 
 ```json
-{"type":"motion","t":12345678,"phase":"moving","position":95.12,"velocity":-312.4,"acceleration":1234,"target":150.00}
+{"type":"motion","t":12345678,"phase":"moving","position":95.12,"velocity":-312.4,"acceleration":1234,"target":150.00,"torque":1.00}
 ```
 
 | Field          | Unit  | Description                                                                       |
@@ -213,6 +312,7 @@ the motor in that update. The motor follows it closely.
 | `velocity`     | mm/s  | Positive = extending. 0 when not moving                                           |
 | `acceleration` | mm/s² | 0 when not moving                                                                 |
 | `target`       | mm    | Where the current move is heading                                                 |
+| `torque`       | 0..1  | The motor's torque limit                                                          |
 
 Relative position (0..1, like the web simulator): `(position - minPosition) / (maxPosition - minPosition)`.
 
@@ -233,11 +333,36 @@ The pattern engine. Sent when it changes, and at least once per second.
 | `speed`     | 0..1 of `maxVelocity`                                                   |
 | `sensation` | -1..1, meaning depends on the pattern                                   |
 
+### `status`
+
+The machine. Sent when the motor phase, calibration, a fault, the number of clients or control
+changes (checked 10 times per second), and at least once per second.
+
+```json
+{"type":"status","motor":"moving","homing":"homed","homingCount":1,"homingMs":4210,"fault":null,"torque":1.00,"uptime":754,"clients":2,"control":"other"}
+```
+
+| Field         | Description |
+|---------------|-------------|
+| `motor`       | `disabled` (off), `enabled`, `ready`, `moving`, `stopping` or `paused` |
+| `homing`      | Calibration: `not_homed`, `homing`, `homed` or `failed`. Positions are only meaningful while `homed`; switching the motor off (Stop) loses it, the next Play homes again |
+| `homingCount` | Successful homing runs since the start |
+| `homingMs`    | Duration of the last successful homing run (ms) |
+| `fault`       | `null`, or a fault that needs a restart: `motor_unresponsive`, `motor_power_cycle`, `board_setup` |
+| `torque`      | The motor's torque limit, 0..1 |
+| `uptime`      | Seconds since the machine started |
+| `clients`     | Connected WebSocket clients (at most 3) |
+| `control`     | `free`, `you` (this client controls) or `other` |
+
+The viewer shows it under *Machine status*:
+
+![Machine status in the viewer](images/websocket-telemetry/8-status.png)
+
 ## Control
 
 A client that knows the control code can control the machine. The code is 6 digits, new at
 every start, and only readable over an encrypted (paired) BLE link: the M5 remote shows it in its
-viewer QR code, as a link like `http://192.168.1.42/#code=042137` that unlocks the viewer.
+viewer QR code, as a link like `http://192.168.1.42/#key=<key>&code=042137` that unlocks the viewer.
 
 ![Viewer in control](images/websocket-telemetry/7-control.png)
 
@@ -267,14 +392,27 @@ pattern and settings change the machine.
 Without control, commands are answered with `{"type":"error","message":"not in control"}`.
 
 ```js
+import { startSession, decodeKey } from "http://ossm.local/ossm-secure.js";
+
+const key = decodeKey("<access key>");
 const ws = new WebSocket("ws://ossm.local/ws");
-ws.onopen = () => ws.send(JSON.stringify({ type: "auth", code: "042137" }));
+ws.binaryType = "arraybuffer";
+let session;
+const send = (m) => ws.send(session.encrypt(JSON.stringify(m)));
+
 ws.onmessage = (ev) => {
-  const m = JSON.parse(ev.data);
+  if (typeof ev.data === "string") {          // the handshake
+    session = startSession(key, JSON.parse(ev.data));
+    ws.send(session.reply);
+    return;
+  }
+  const m = JSON.parse(session.decrypt(ev.data));
+  if (m.type === "hello") send({ type: "auth", code: "042137" });
+  if (m.type === "status") console.log("calibration:", m.homing, "motor:", m.motor);
   if (m.type === "auth" && m.ok) {
-    setInterval(() => ws.send(JSON.stringify({ type: "ping" })), 500);
-    ws.send(JSON.stringify({ type: "set", speed: 0.3 }));
-    ws.send(JSON.stringify({ type: "play", pattern: 0 }));
+    setInterval(() => send({ type: "ping" }), 500);
+    send({ type: "set", speed: 0.3 });
+    send({ type: "play", pattern: 0 });
   }
 };
 ```
@@ -289,14 +427,13 @@ const DELAY_MS = 80;   // playback delay
 let offset = null;     // local clock - device clock
 const samples = [];
 
-ws.onmessage = (ev) => {
-  const m = JSON.parse(ev.data);
+function onMessage(m) {   // a decrypted message
   if (m.type !== "motion") return;
   const now = performance.now(), dev = m.t / 1000;
   // the smallest observed difference is the least delayed message
   offset = offset === null ? now - dev : Math.min(offset + 0.001, now - dev);
   samples.push({ t: dev, position: m.position });
-};
+}
 
 function frame() {
   const t = performance.now() - offset - DELAY_MS;  // device time to show

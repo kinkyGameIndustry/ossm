@@ -36,6 +36,7 @@ const PATTERN_DESCRIPTION_UUID: Uuid = uuid!("522b443a-4f53-534d-3010-420badbabe
 const WIFI_CONFIG_UUID: Uuid = uuid!("522b443a-4f53-534d-4000-420badbabe69");
 const WIFI_STATUS_UUID: Uuid = uuid!("522b443a-4f53-534d-4010-420badbabe69");
 const CONTROL_CODE_UUID: Uuid = uuid!("522b443a-4f53-534d-4020-420badbabe69");
+const ACCESS_KEY_UUID: Uuid = uuid!("522b443a-4f53-534d-4030-420badbabe69");
 
 static CONNECTED: AtomicBool = AtomicBool::new(false);
 
@@ -79,6 +80,10 @@ struct OssmService {
     /// Code that unlocks control over the WebSocket. Encrypted link only.
     #[characteristic(uuid = CONTROL_CODE_UUID, read)]
     control_code: String<8>,
+
+    /// Key every WebSocket client needs. Encrypted link only.
+    #[characteristic(uuid = ACCESS_KEY_UUID, read)]
+    access_key: String<{ provisioning::ACCESS_KEY_LENGTH }>,
 }
 
 fn get_all_patterns_json() -> String<MAX_PATTERN_LENGTH> {
@@ -298,14 +303,19 @@ async fn gatt_events_task<P: PacketPool>(
                     }
                     _ => None,
                 };
-                // The control code is only readable on an encrypted link
-                let code_read = matches!(
-                    &event,
-                    GattEvent::Read(read) if read.handle() == server.ossm_service.control_code.handle
-                );
-                if code_read {
+                // The secrets are only readable on an encrypted link
+                let secret_read = match &event {
+                    GattEvent::Read(read) => {
+                        let handle = read.handle();
+                        handle == server.ossm_service.control_code.handle
+                            || handle == server.ossm_service.access_key.handle
+                    }
+                    _ => false,
+                };
+                if secret_read {
                     let reply = if provisioning::encrypted(connection.raw()) {
                         server.set(&server.ossm_service.control_code, &provisioning::control_code())?;
+                        server.set(&server.ossm_service.access_key, &provisioning::access_key())?;
                         event.accept()
                     } else {
                         event.reject(AttErrorCode::INSUFFICIENT_ENCRYPTION)

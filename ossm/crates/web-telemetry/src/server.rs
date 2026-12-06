@@ -2,6 +2,7 @@
 
 use core::cell::Cell;
 use core::fmt::Write as _;
+use core::sync::atomic::{AtomicU8, Ordering};
 
 use base64::Engine as _;
 use embassy_futures::select::{Either, Either4, select, select4};
@@ -22,7 +23,8 @@ use pattern_engine::{
 use sha1::{Digest, Sha1};
 
 use crate::control::{self, Command};
-use crate::{ControlCode, HTTP_PORT, MAX_CLIENTS, MachineInfo, json};
+use crate::secure::{self, Cipher, PROOF_LENGTH, SALT_LENGTH, TAG_LENGTH};
+use crate::{ControlCode, HTTP_PORT, MAX_CLIENTS, MachineInfo, Security, json};
 
 struct Asset {
     path: &'static str,
@@ -48,6 +50,11 @@ const ASSETS: &[Asset] = &[
         path: "/trajectory_recorder.js",
         content_type: "text/javascript; charset=utf-8",
         body: include_bytes!("../assets/trajectory_recorder.js"),
+    },
+    Asset {
+        path: "/ossm-secure.js",
+        content_type: "text/javascript; charset=utf-8",
+        body: include_bytes!("../assets/ossm-secure.js"),
     },
     Asset {
         path: "/trajectory_recorder_bg.wasm",
@@ -78,11 +85,19 @@ const OPCODE_PONG: u8 = 0xA;
 /// Max payload of a control frame (RFC 6455 5.5)
 const MAX_CONTROL_PAYLOAD: usize = 125;
 
-/// Longest text message from a client that is read
-const MAX_TEXT_PAYLOAD: usize = 256;
+/// Longest message from a client that is read (encrypted, with its tag)
+const MAX_TEXT_PAYLOAD: usize = 256 + TAG_LENGTH;
+/// Longest message to a client, except `hello`
+const MAX_MESSAGE: usize = 320;
+/// A client must finish the handshake within this time
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Connected WebSocket clients, reported in `status`
+static CLIENTS: AtomicU8 = AtomicU8::new(0);
 
 type PongSignal = Signal<NoopRawMutex, Vec<u8, MAX_CONTROL_PAYLOAD>>;
 type Reply = String<96>;
+type Message = String<MAX_MESSAGE>;
 /// Replies to client messages, sent by the writer
 type Replies = Channel<NoopRawMutex, Reply, 4>;
 
@@ -102,6 +117,9 @@ enum ServerError {
     Tcp(tcp::Error),
     /// The connection was closed by the peer
     Closed,
+    /// The client does not know the access key, or sent a message that does
+    /// not decrypt
+    Unauthorized,
     /// The peer violated the HTTP or WebSocket protocol
     Protocol(&'static str),
 }
@@ -135,7 +153,7 @@ pub async fn connection_task(
     motion: MotionObserver,
     patterns: &'static PatternSender,
     info: MachineInfo,
-    code: Option<ControlCode>,
+    security: Security,
 ) {
     let mut rx_buffer = [0u8; RX_BUFFER_SIZE];
     let mut tx_buffer = [0u8; TX_BUFFER_SIZE];
@@ -157,7 +175,7 @@ pub async fn connection_task(
         let remote = socket.remote_endpoint();
         debug!("[web {}] connection from {:?}", id, remote);
 
-        match handle_connection(&mut socket, &motion, patterns, &info, id, code).await {
+        match handle_connection(&mut socket, &motion, patterns, &info, id, &security).await {
             Ok(()) | Err(ServerError::Closed) => {}
             Err(err) => info!("[web {}] connection {:?} ended: {:?}", id, remote, err),
         }
@@ -175,7 +193,7 @@ async fn handle_connection(
     patterns: &PatternSender,
     info: &MachineInfo,
     id: usize,
-    code: Option<ControlCode>,
+    security: &Security,
 ) -> Result<(), ServerError> {
     let mut buf = [0u8; RX_BUFFER_SIZE];
     let mut len = 0;
@@ -249,12 +267,12 @@ async fn handle_connection(
         info!("Telemetry client connected ({:?})", socket.remote_endpoint());
         let session = Session {
             id,
-            code,
+            code: security.control_code,
             failures: Cell::new(0),
             controlling: Cell::new(false),
             last_message: Cell::new(Instant::now()),
         };
-        let result = run_websocket(socket, samples, patterns, info, &session).await;
+        let result = run_websocket(socket, samples, motion, patterns, info, security, &session).await;
         info!("Telemetry client disconnected ({:?})", socket.remote_endpoint());
         return result;
     }
@@ -305,8 +323,10 @@ fn websocket_accept_key(key: &str) -> String<28> {
 async fn run_websocket(
     socket: &mut TcpSocket<'_>,
     mut samples: MotionSampleSubscriber,
+    motion: &MotionObserver,
     patterns: &PatternSender,
     info: &MachineInfo,
+    security: &Security,
     session: &Session,
 ) -> Result<(), ServerError> {
     let pong = PongSignal::new();
@@ -314,14 +334,39 @@ async fn run_websocket(
 
     let (mut reader, mut writer) = socket.split();
 
-    let hello = json::hello(info, session.code.is_some());
-    send_frame(&mut writer, OPCODE_TEXT, hello.as_bytes()).await?;
-
-    let result = select(
-        read_loop(&mut reader, &pong, session, patterns, &replies),
-        write_loop(&mut writer, &mut samples, patterns, &pong, session, &replies),
+    let handshake = embassy_time::with_timeout(
+        HANDSHAKE_TIMEOUT,
+        handshake(&mut reader, &mut writer, security),
     )
     .await;
+    let (mut send, mut receive) = match handshake {
+        Ok(Ok(ciphers)) => ciphers,
+        Ok(Err(ServerError::Unauthorized)) => {
+            warn!("Client {} does not know the access key", session.id);
+            // Slows down guessing
+            Timer::after(Duration::from_secs(1)).await;
+            send_frame(&mut writer, OPCODE_TEXT, br#"{"type":"handshake","ok":false}"#).await?;
+            send_frame(&mut writer, OPCODE_CLOSE, &CLOSE_UNAUTHORIZED.to_be_bytes()).await?;
+            return Err(ServerError::Unauthorized);
+        }
+        Ok(Err(err)) => return Err(err),
+        Err(_) => return Err(ServerError::Protocol("handshake timed out")),
+    };
+
+    // The first encrypted message: decrypting it proves the client talks to
+    // the machine
+    let mut hello = json::hello(info, session.code.is_some()).into_bytes();
+    let len = hello.len();
+    hello.resize(len + TAG_LENGTH, 0);
+    send_sealed(&mut writer, &mut send, &mut hello, len).await?;
+
+    CLIENTS.fetch_add(1, Ordering::Relaxed);
+    let result = select(
+        read_loop(&mut reader, &mut receive, &pong, session, patterns, &replies),
+        write_loop(&mut writer, &mut send, &mut samples, motion, patterns, &pong, session, &replies),
+    )
+    .await;
+    CLIENTS.fetch_sub(1, Ordering::Relaxed);
 
     // A controlling client that disconnects stops the machine
     if session.controlling.get() {
@@ -337,76 +382,174 @@ async fn run_websocket(
             send_frame(&mut writer, OPCODE_CLOSE, &1000u16.to_be_bytes()).await?;
             Ok(())
         }
+        Either::First(Err(ServerError::Unauthorized)) => {
+            warn!("Message from client {} did not decrypt", session.id);
+            send_frame(&mut writer, OPCODE_CLOSE, &CLOSE_UNAUTHORIZED.to_be_bytes()).await?;
+            Err(ServerError::Unauthorized)
+        }
         Either::First(Err(err)) | Either::Second(Err(err)) => Err(err),
         Either::Second(Ok(())) => Ok(()),
     }
 }
 
+/// Close code for clients without the access key (application range, RFC 6455 7.4.2)
+const CLOSE_UNAUTHORIZED: u16 = 4001;
+
+/// Authenticates the client and agrees on the session keys, see [`secure`].
+/// Returns the `(send, receive)` ciphers.
+async fn handshake(
+    reader: &mut TcpReader<'_>,
+    writer: &mut TcpWriter<'_>,
+    security: &Security,
+) -> Result<(Cipher, Cipher), ServerError> {
+    let mut server_salt = [0u8; SALT_LENGTH];
+    (security.random)(&mut server_salt);
+
+    let mut message: Message = String::new();
+    let _ = write!(
+        message,
+        r#"{{"type":"handshake","protocol":{},"cipher":"chacha20-poly1305","salt":""#,
+        json::PROTOCOL_VERSION
+    );
+    push_base64(&mut message, &server_salt);
+    let _ = message.push_str(r#""}"#);
+    send_frame(writer, OPCODE_TEXT, message.as_bytes()).await?;
+
+    let mut payload: Vec<u8, MAX_TEXT_PAYLOAD> = Vec::new();
+    let frame = loop {
+        let frame = read_frame(reader, &mut payload).await?;
+        // Pings may come before the answer
+        if frame.opcode == OPCODE_PING || frame.opcode == OPCODE_PONG {
+            continue;
+        }
+        break frame;
+    };
+    if frame.opcode == OPCODE_CLOSE {
+        return Err(ServerError::Closed);
+    }
+    if frame.opcode != OPCODE_TEXT || !frame.complete {
+        return Err(ServerError::Unauthorized);
+    }
+
+    let text = core::str::from_utf8(&payload).map_err(|_| ServerError::Unauthorized)?;
+    if control::string_field(text, "type") != Some("handshake") {
+        return Err(ServerError::Unauthorized);
+    }
+    let client_salt: [u8; SALT_LENGTH] = decode_base64(control::string_field(text, "salt"))
+        .ok_or(ServerError::Unauthorized)?;
+    let proof: [u8; PROOF_LENGTH] = decode_base64(control::string_field(text, "proof"))
+        .ok_or(ServerError::Unauthorized)?;
+    if !secure::verify_proof(&security.key, &server_salt, &client_salt, &proof) {
+        return Err(ServerError::Unauthorized);
+    }
+    Ok(secure::server_ciphers(&security.key, &server_salt, &client_salt))
+}
+
+fn push_base64<const N: usize>(out: &mut String<N>, bytes: &[u8]) {
+    let mut buf = [0u8; 64];
+    if let Ok(len) = base64::engine::general_purpose::STANDARD.encode_slice(bytes, &mut buf) {
+        let _ = out.push_str(core::str::from_utf8(&buf[..len]).unwrap_or(""));
+    }
+}
+
+fn decode_base64<const N: usize>(text: Option<&str>) -> Option<[u8; N]> {
+    let mut buf = [0u8; 48];
+    let len = base64::engine::general_purpose::STANDARD
+        .decode_slice(text?, &mut buf)
+        .ok()?;
+    buf[..len].try_into().ok()
+}
+
+struct Frame {
+    opcode: u8,
+    /// FIN set and the payload fit in the buffer
+    complete: bool,
+}
+
+/// Reads one frame and unmasks its payload into `payload`. Payloads longer
+/// than [`MAX_TEXT_PAYLOAD`] are skipped (`complete` is false).
+async fn read_frame(
+    reader: &mut TcpReader<'_>,
+    payload: &mut Vec<u8, MAX_TEXT_PAYLOAD>,
+) -> Result<Frame, ServerError> {
+    payload.clear();
+    let mut header = [0u8; 2];
+    read_exact(reader, &mut header).await?;
+
+    let fin = header[0] & 0x80 != 0;
+    let opcode = header[0] & 0x0F;
+    let masked = header[1] & 0x80 != 0;
+    let mut payload_len = (header[1] & 0x7F) as u64;
+
+    if payload_len == 126 {
+        let mut ext = [0u8; 2];
+        read_exact(reader, &mut ext).await?;
+        payload_len = u16::from_be_bytes(ext) as u64;
+    } else if payload_len == 127 {
+        let mut ext = [0u8; 8];
+        read_exact(reader, &mut ext).await?;
+        payload_len = u64::from_be_bytes(ext);
+    }
+
+    if !masked {
+        return Err(ServerError::Protocol("client frames must be masked"));
+    }
+    let is_control = opcode & 0x08 != 0;
+    if is_control && payload_len > MAX_CONTROL_PAYLOAD as u64 {
+        return Err(ServerError::Protocol("control frame too large"));
+    }
+
+    let mut mask = [0u8; 4];
+    read_exact(reader, &mut mask).await?;
+
+    // Read (and unmask) the payload in chunks. Longer messages are skipped.
+    let keep = payload_len <= MAX_TEXT_PAYLOAD as u64;
+    let mut remaining = payload_len;
+    let mut index = 0usize;
+    let mut chunk = [0u8; 64];
+    while remaining > 0 {
+        let n = remaining.min(chunk.len() as u64) as usize;
+        read_exact(reader, &mut chunk[..n]).await?;
+        if keep {
+            for byte in &chunk[..n] {
+                let _ = payload.push(byte ^ mask[index % 4]);
+                index += 1;
+            }
+        }
+        remaining -= n as u64;
+    }
+
+    Ok(Frame {
+        opcode,
+        complete: fin && keep,
+    })
+}
+
 /// Reads client frames. Returns Ok when the client sends a close frame.
 async fn read_loop(
     reader: &mut TcpReader<'_>,
+    receive: &mut Cipher,
     pong: &PongSignal,
     session: &Session,
     patterns: &PatternSender,
     replies: &Replies,
 ) -> Result<(), ServerError> {
+    let mut payload: Vec<u8, MAX_TEXT_PAYLOAD> = Vec::new();
     loop {
-        let mut header = [0u8; 2];
-        read_exact(reader, &mut header).await?;
-
-        let fin = header[0] & 0x80 != 0;
-        let opcode = header[0] & 0x0F;
-        let masked = header[1] & 0x80 != 0;
-        let mut payload_len = (header[1] & 0x7F) as u64;
-
-        if payload_len == 126 {
-            let mut ext = [0u8; 2];
-            read_exact(reader, &mut ext).await?;
-            payload_len = u16::from_be_bytes(ext) as u64;
-        } else if payload_len == 127 {
-            let mut ext = [0u8; 8];
-            read_exact(reader, &mut ext).await?;
-            payload_len = u64::from_be_bytes(ext);
-        }
-
-        if !masked {
-            return Err(ServerError::Protocol("client frames must be masked"));
-        }
-        let is_control = opcode & 0x08 != 0;
-        if is_control && payload_len > MAX_CONTROL_PAYLOAD as u64 {
-            return Err(ServerError::Protocol("control frame too large"));
-        }
-
-        let mut mask = [0u8; 4];
-        read_exact(reader, &mut mask).await?;
-
-        // Read (and unmask) the payload in chunks. Longer messages are skipped.
-        let keep = payload_len <= MAX_TEXT_PAYLOAD as u64;
-        let mut kept: Vec<u8, MAX_TEXT_PAYLOAD> = Vec::new();
-        let mut remaining = payload_len;
-        let mut index = 0usize;
-        let mut chunk = [0u8; 64];
-        while remaining > 0 {
-            let n = remaining.min(chunk.len() as u64) as usize;
-            read_exact(reader, &mut chunk[..n]).await?;
-            if keep {
-                for byte in &chunk[..n] {
-                    let _ = kept.push(byte ^ mask[index % 4]);
-                    index += 1;
-                }
-            }
-            remaining -= n as u64;
-        }
-
-        match opcode {
+        let frame = read_frame(reader, &mut payload).await?;
+        match frame.opcode {
             OPCODE_CLOSE => return Ok(()),
-            OPCODE_PING => pong.signal(Vec::from_slice(&kept).unwrap_or_default()),
+            OPCODE_PING => pong.signal(Vec::from_slice(&payload).unwrap_or_default()),
             OPCODE_PONG => session.last_message.set(Instant::now()),
-            OPCODE_TEXT if fin && keep => {
-                handle_message(&kept, session, patterns, replies).await?;
+            OPCODE_BINARY if frame.complete => {
+                // Every message must decrypt, in order
+                let text = receive.open(&mut payload).ok_or(ServerError::Unauthorized)?;
+                handle_message(text, session, patterns, replies).await?;
             }
-            OPCODE_TEXT | OPCODE_BINARY | OPCODE_CONTINUATION => {
-                debug!("Ignoring WebSocket message from client");
+            OPCODE_BINARY => return Err(ServerError::Protocol("message too large")),
+            OPCODE_TEXT | OPCODE_CONTINUATION => {
+                // Only the handshake is plain text
+                return Err(ServerError::Unauthorized);
             }
             _ => return Err(ServerError::Protocol("unknown opcode")),
         }
@@ -494,10 +637,13 @@ async fn handle_message(
     Ok(())
 }
 
-/// Streams motion samples and pattern state changes to the client
+/// Streams motion samples, pattern state and machine status to the client
+#[allow(clippy::too_many_arguments)]
 async fn write_loop(
     writer: &mut TcpWriter<'_>,
+    send: &mut Cipher,
     samples: &mut MotionSampleSubscriber,
+    motion: &MotionObserver,
     patterns: &PatternSender,
     pong: &PongSignal,
     session: &Session,
@@ -506,8 +652,11 @@ async fn write_loop(
     let mut state_ticker = Ticker::every(Duration::from_millis(STATE_CHECK_INTERVAL_MS));
     let resend_every = STATE_RESEND_INTERVAL_MS / STATE_CHECK_INTERVAL_MS;
     let mut ticks_since_state = u64::MAX;
+    let mut ticks_since_status = u64::MAX;
     let mut last_state: Option<(EnginePhase, PatternState)> = None;
-    let mut message: String<256> = String::new();
+    let mut last_status: Option<json::StatusKey> = None;
+    let mut message: Message = String::new();
+    let mut buf = [0u8; MAX_MESSAGE + TAG_LENGTH];
 
     loop {
         match select4(
@@ -519,8 +668,8 @@ async fn write_loop(
         .await
         {
             Either4::First(WaitResult::Message(sample)) => {
-                json::motion(&sample, &mut message);
-                send_frame(writer, OPCODE_TEXT, message.as_bytes()).await?;
+                json::motion(&sample, motion.state().torque, &mut message);
+                send_text(writer, send, &mut buf, &message).await?;
             }
             Either4::First(WaitResult::Lagged(missed)) => {
                 debug!("Telemetry client lagging, skipped {} samples", missed);
@@ -534,26 +683,73 @@ async fn write_loop(
                     patterns.send(PatternEvent::Stop);
                     control::release(session.id);
                     session.controlling.set(false);
-                    send_frame(writer, OPCODE_TEXT, br#"{"type":"control","state":"lost"}"#).await?;
+                    send_text(writer, send, &mut buf, r#"{"type":"control","state":"lost"}"#)
+                        .await?;
                 }
 
                 let current = (patterns.phase(), patterns.state());
                 ticks_since_state = ticks_since_state.saturating_add(1);
                 if last_state != Some(current) || ticks_since_state >= resend_every {
                     json::state(current.0, &current.1, &mut message);
-                    send_frame(writer, OPCODE_TEXT, message.as_bytes()).await?;
+                    send_text(writer, send, &mut buf, &message).await?;
                     last_state = Some(current);
                     ticks_since_state = 0;
+                }
+
+                let status = json::Status {
+                    motion: motion.state(),
+                    homing: ossm::homing::info(),
+                    fault: ossm::fault::raised(),
+                    uptime_ms: Instant::now().as_millis(),
+                    clients: CLIENTS.load(Ordering::Relaxed),
+                    control: match control::controller() {
+                        None => "free",
+                        Some(id) if id == session.id => "you",
+                        Some(_) => "other",
+                    },
+                };
+                ticks_since_status = ticks_since_status.saturating_add(1);
+                if last_status != Some(status.key()) || ticks_since_status >= resend_every {
+                    json::status(&status, &mut message);
+                    send_text(writer, send, &mut buf, &message).await?;
+                    last_status = Some(status.key());
+                    ticks_since_status = 0;
                 }
             }
             Either4::Third(payload) => {
                 send_frame(writer, OPCODE_PONG, &payload).await?;
             }
             Either4::Fourth(text) => {
-                send_frame(writer, OPCODE_TEXT, text.as_bytes()).await?;
+                send_text(writer, send, &mut buf, &text).await?;
             }
         }
     }
+}
+
+/// Sends `text` encrypted, using `buf` as scratch space
+async fn send_text(
+    writer: &mut TcpWriter<'_>,
+    send: &mut Cipher,
+    buf: &mut [u8; MAX_MESSAGE + TAG_LENGTH],
+    text: &str,
+) -> Result<(), ServerError> {
+    let len = text.len().min(MAX_MESSAGE);
+    buf[..len].copy_from_slice(&text.as_bytes()[..len]);
+    send_sealed(writer, send, buf, len).await
+}
+
+/// Encrypts `buf[..len]` in place and sends it as one binary frame. `buf`
+/// needs [`TAG_LENGTH`] spare bytes.
+async fn send_sealed(
+    writer: &mut TcpWriter<'_>,
+    send: &mut Cipher,
+    buf: &mut [u8],
+    len: usize,
+) -> Result<(), ServerError> {
+    let sealed = send
+        .seal(buf, len)
+        .ok_or(ServerError::Protocol("could not encrypt"))?;
+    send_frame(writer, OPCODE_BINARY, &buf[..sealed]).await
 }
 
 /// Sends a single unmasked, unfragmented frame

@@ -1,6 +1,7 @@
 //! Controlling the machine over the WebSocket.
 //!
-//! A client unlocks control by sending the control code (6 digits, new at
+//! Only clients that passed the encrypted handshake (see [`crate::secure`])
+//! get this far. A client unlocks control by sending the control code (6 digits, new at
 //! every start, readable over an encrypted BLE link, e.g. shown by the M5
 //! remote as a QR code). One client controls at a time. It must send a
 //! message at least every [`HEARTBEAT_TIMEOUT`]; if it goes quiet or
@@ -24,6 +25,14 @@ pub fn take(id: usize) -> bool {
     match CONTROLLER.compare_exchange(0, me, Ordering::AcqRel, Ordering::Acquire) {
         Ok(_) => true,
         Err(current) => current == me,
+    }
+}
+
+/// The connection that controls the machine, if any.
+pub fn controller() -> Option<usize> {
+    match CONTROLLER.load(Ordering::Acquire) {
+        0 => None,
+        me => Some(me as usize - 1),
     }
 }
 
@@ -107,7 +116,7 @@ fn raw_field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     }
 }
 
-fn string_field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+pub(crate) fn string_field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     let value = raw_field(text, key)?.strip_prefix('"')?;
     Some(&value[..value.find('"')?])
 }
