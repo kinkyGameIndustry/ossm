@@ -5,11 +5,24 @@ use esp_hal::peripherals::{BT, WIFI};
 use esp_radio::ble::controller::BleConnector;
 use esp_radio::esp_now::{EspNowManager, EspNowSender};
 use log::info;
-use ossm::motion::{MotionLimits, MotionObserver};
+#[cfg(feature = "websocket")]
+use esp_hal::rng::Rng;
+use ossm::motion::MotionLimits;
+#[cfg(feature = "websocket")]
+use ossm::motion::MotionObserver;
 use ossm_m5_remote::RemoteConfig;
 use pattern_engine::PatternSender;
 
 use crate::mk_static;
+
+/// What the WiFi telemetry needs besides the radio (`websocket` feature).
+#[cfg(feature = "websocket")]
+pub struct Telemetry {
+    pub motion: MotionObserver,
+    pub mode: ble_remote::provisioning::WifiMode,
+    pub store: Option<crate::wifi_store::WifiStore>,
+    pub update_interval_secs: f64,
+}
 
 pub fn start(
     spawner: &Spawner,
@@ -17,8 +30,7 @@ pub fn start(
     bt: BT<'static>,
     patterns: &'static PatternSender,
     limits: &MotionLimits,
-    motion: Option<MotionObserver>,
-    update_interval_secs: f64,
+    #[cfg(feature = "websocket")] telemetry: Option<Telemetry>,
 ) {
     let radio = &*mk_static!(
         esp_radio::Controller<'static>,
@@ -30,34 +42,12 @@ pub fn start(
 
     let wifi_controller = mk_static!(esp_radio::wifi::WifiController<'static>, wifi_controller);
 
-    #[cfg(not(feature = "websocket"))]
+    // Station mode. With the `websocket` feature it may join a WiFi network
+    // later; ESP-NOW keeps working, but on the channel of that network.
     wifi_controller
         .set_mode(esp_radio::wifi::WifiMode::Sta)
         .unwrap();
-
-    // Station mode with the network credentials. ESP-NOW keeps working, but
-    // on the channel of the WiFi network.
-    #[cfg(feature = "websocket")]
-    wifi_controller
-        .set_config(&crate::network::client_config())
-        .expect("Invalid WiFi configuration");
-
     wifi_controller.start().unwrap();
-
-    #[cfg(feature = "websocket")]
-    match motion {
-        Some(motion) => crate::network::start(
-            spawner,
-            wifi_controller,
-            interfaces.sta,
-            motion,
-            patterns,
-            web_telemetry::MachineInfo::new(limits, update_interval_secs),
-        ),
-        None => log::error!("No motion observer, web telemetry not started"),
-    }
-    #[cfg(not(feature = "websocket"))]
-    let _ = (motion, update_interval_secs);
 
     let esp_now = interfaces.esp_now;
     info!("ESP-NOW version {}", esp_now.version().unwrap());
@@ -69,6 +59,24 @@ pub fn start(
         Mutex::<NoopRawMutex, _>::new(sender)
     );
 
+    #[cfg(feature = "websocket")]
+    match telemetry {
+        Some(telemetry) => crate::network::start(
+            spawner,
+            crate::network::Network {
+                controller: wifi_controller,
+                sta: interfaces.sta,
+                esp_now: manager,
+                mode: telemetry.mode,
+                store: telemetry.store,
+            },
+            telemetry.motion,
+            patterns,
+            web_telemetry::MachineInfo::new(limits, telemetry.update_interval_secs),
+        ),
+        None => log::error!("No motion observer, web telemetry not started"),
+    }
+
     let remote_config = RemoteConfig {
         max_velocity_mm_s: limits.max_velocity_mm_s,
         max_travel_mm: limits.max_position_mm - limits.min_position_mm,
@@ -78,5 +86,39 @@ pub fn start(
 
     let connector =
         BleConnector::new(radio, bt, Default::default()).expect("Could not create BleConnector");
+
+    #[cfg(not(feature = "websocket"))]
     ble_remote::start(spawner, connector, patterns);
+    // Remotes can change the WiFi settings over an encrypted link
+    #[cfg(feature = "websocket")]
+    ble_remote::start_with_provisioning(spawner, connector, patterns, &mut RadioRng(Rng::new()));
 }
+
+/// The hardware RNG. It is a true random number generator while the radio is
+/// on (ESP32-S3 TRM, "Random Number Generator"), which it is here, so it is
+/// suitable for the BLE pairing keys.
+#[cfg(feature = "websocket")]
+struct RadioRng(Rng);
+
+#[cfg(feature = "websocket")]
+impl rand_core::RngCore for RadioRng {
+    fn next_u32(&mut self) -> u32 {
+        self.0.random()
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        (self.0.random() as u64) << 32 | self.0.random() as u64
+    }
+
+    fn fill_bytes(&mut self, dest: &mut [u8]) {
+        self.0.read(dest)
+    }
+
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand_core::Error> {
+        self.fill_bytes(dest);
+        Ok(())
+    }
+}
+
+#[cfg(feature = "websocket")]
+impl rand_core::CryptoRng for RadioRng {}
