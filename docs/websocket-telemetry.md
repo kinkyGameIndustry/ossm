@@ -12,22 +12,60 @@ Supported on the ESP32-S3 firmware (`ossm-alt`, `waveshare`, `seeed-xiao`).
 
 ## Building
 
-Put your WiFi credentials in a `.env` file in the repository root (it is git-ignored and `just`
-loads it):
+Enable the feature in a `.env` file in the repository root (it is git-ignored and `just` loads it):
 
 ```sh
-OSSM_WIFI_SSID=MyNetwork
-OSSM_WIFI_PASSWORD=secret   # empty for an open network
+OSSM_WEBSOCKET=1
 ```
 
-When `OSSM_WIFI_SSID` is set, `just build` and `just flash` include the telemetry server:
+and flash as usual:
 
 ```sh
 just flash ossm-alt
-# ossm-flash: OSSM_WIFI_SSID is set, building with WebSocket telemetry
+# ossm-flash: building with WiFi and WebSocket telemetry
 ```
 
-After boot the log shows where to connect:
+## Choosing The WiFi
+
+The machine is either in **direct** mode (no WiFi, the M5 remote talks to it on channel 1, like
+without this feature) or in **home WiFi** mode. It starts in, in order:
+
+1. the mode a remote sent over Bluetooth (stored in flash), see below
+2. home WiFi, if `OSSM_WIFI_SSID` / `OSSM_WIFI_PASSWORD` were set at build time (setting
+   `OSSM_WIFI_SSID` in `.env` also enables the feature)
+3. direct
+
+### From The M5 Remote
+
+With the [M5 remote fork](https://github.com/kinkyGameIndustry/OSSM-M5-Remote) the remote chooses:
+tick *Home WiFi* in its settings to send its home WiFi to the machine, untick it for direct.
+The remote joins the same network, so ESP-NOW keeps working on the router's channel.
+
+Any BLE client can do the same with the OSSM BLE service (`522b443a-4f53-534d-0001-420badbabe69`):
+
+| Characteristic                         | Access                      | Value |
+|----------------------------------------|-----------------------------|-------|
+| `522b443a-4f53-534d-4000-420badbabe69` | write (encrypted link only) | `[1][mode][ssid length][ssid][password length][password]`, mode 0 = direct (only `[1][0]`), 1 = home WiFi. UTF-8, SSID ≤ 32 and password ≤ 64 bytes |
+| `522b443a-4f53-534d-4010-420badbabe69` | read                        | `direct`, `home:connecting` or `home:<ip address>` |
+
+Writes are rejected with:
+
+- *Insufficient Encryption* until the link is encrypted: pair first (LE Secure Connections,
+  "just works"; nothing is bonded)
+- *Write Not Permitted* more than 2 minutes after the machine started, or while it is moving:
+  restart the machine to change the WiFi again
+- *Value Not Allowed* for an invalid value
+
+The machine switches immediately, without restarting, and stores the mode once it stands still.
+Storing pauses the motion controller for a few tens of milliseconds, which is why it never
+happens while the machine moves.
+
+A BLE session that only changes the WiFi does not stop the machine when it ends. Sessions that
+sent commands still do.
+
+### Finding The Machine
+
+In home WiFi mode the log (and the M5 remote's settings screen) shows where to connect:
 
 ```
 Telemetry viewer: http://192.168.1.42:80/
@@ -39,8 +77,9 @@ The device sends the DHCP hostname `ossm`, so depending on your router it may al
 
 ### Notes
 
-- **M5 remote (ESP-NOW):** once connected to WiFi the radio uses the channel of your access point.
-  The M5 remote must be on the same channel to keep working. The BLE remote is not affected.
+- **M5 remote (ESP-NOW):** in home WiFi mode the radio uses the channel of your access point.
+  The M5 remote must be on the same channel, which the M5 remote fork takes care of. The BLE
+  remote is not affected.
 - Up to 3 clients at the same time (`MAX_CLIENTS` in `ossm/crates/web-telemetry`).
 - There is no authentication. Anyone on the same network can see the telemetry.
 

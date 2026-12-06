@@ -251,14 +251,15 @@ fn main() -> Result<()> {
         spec.motor = motor;
     }
 
-    // WiFi credentials (e.g. from `.env`, which `just` loads) opt into the
-    // telemetry server. See docs/websocket-telemetry.md.
-    if std::env::var("OSSM_WIFI_SSID").is_ok_and(|ssid| !ssid.is_empty()) {
+    // `OSSM_WEBSOCKET=1` or WiFi credentials (e.g. from `.env`, which `just`
+    // loads) opt into the telemetry server. See docs/websocket-telemetry.md.
+    let set = |var: &str| std::env::var(var).is_ok_and(|value| !value.is_empty() && value != "0");
+    if set("OSSM_WEBSOCKET") || set("OSSM_WIFI_SSID") {
         if spec.supports_websocket() {
-            eprintln!("ossm-flash: OSSM_WIFI_SSID is set, building with WebSocket telemetry");
+            eprintln!("ossm-flash: building with WiFi and WebSocket telemetry");
             spec.websocket = true;
         } else {
-            eprintln!("ossm-flash: OSSM_WIFI_SSID is set, but {} has no WebSocket telemetry support", spec.bin);
+            eprintln!("ossm-flash: {} has no WebSocket telemetry support, building without", spec.bin);
         }
     }
 

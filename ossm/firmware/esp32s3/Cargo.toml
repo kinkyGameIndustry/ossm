@@ -20,7 +20,17 @@ motor-sim = ["ossm-esp/motor-sim", "motor-rs485"]
 # Join a WiFi network and serve real-time telemetry plus a live viewer over
 # HTTP/WebSocket. Needs OSSM_WIFI_SSID and OSSM_WIFI_PASSWORD at build time.
 # See docs/websocket-telemetry.md.
-websocket = ["dep:web-telemetry", "dep:embassy-net", "esp-radio/coex"]
+websocket = [
+    "dep:web-telemetry",
+    "dep:embassy-net",
+    "dep:esp-storage",
+    "dep:embedded-storage",
+    "dep:rand_core",
+    "dep:crc",
+    "dep:heapless",
+    "esp-radio/coex",
+    "ble-remote/provisioning",
+]
 
 [[bin]]
 name = "ossm-alt"
@@ -46,6 +56,11 @@ ossm-m5-remote = { path = "../../crates/ossm-m5-remote", features = [
 ] }
 ble-remote = { path = "../../crates/ble-remote", features = ["esp32s3"] }
 web-telemetry = { path = "../../crates/web-telemetry", optional = true }
+esp-storage = { version = "0.8.1", optional = true, features = ["esp32s3"] }
+embedded-storage = { version = "0.3", optional = true }
+rand_core = { version = "0.6", default-features = false, optional = true }
+crc = { version = "3", default-features = false, optional = true }
+heapless = { version = "0.9.2", optional = true }
 embassy-net = { version = "0.7.1", optional = true, features = [
     "dhcpv4",
     "dhcpv4-hostname",

@@ -26,6 +26,8 @@ async fn main(spawner: embassy_executor::Spawner) {
         timg0: p.TIMG0,
         sw_int: p.SW_INTERRUPT,
         cpu_ctrl: p.CPU_CTRL,
+        #[cfg(feature = "websocket")]
+        flash: p.FLASH,
     };
 
     // Start in pattern mode, matching how the firmware behaved before modes.

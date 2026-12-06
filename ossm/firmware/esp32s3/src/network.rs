@@ -1,35 +1,76 @@
 //! WiFi station + network stack for the web telemetry server (`websocket` feature).
+//!
+//! The WiFi mode comes from, in order:
+//! 1. what a remote sent over BLE (stored in flash, see `wifi_store`)
+//! 2. `OSSM_WIFI_SSID` / `OSSM_WIFI_PASSWORD` at build time
+//! 3. otherwise direct: no WiFi, ESP-NOW on the default channel
+//!
+//! Remotes may change it for [`PROVISIONING_WINDOW`] after boot, while the
+//! machine is not moving.
 
+use core::fmt::Write as _;
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use ble_remote::provisioning::{self, WifiMode};
 use embassy_executor::Spawner;
-use embassy_net::{DhcpConfig, Runner, StackResources};
-use embassy_time::{Duration, Timer};
+use embassy_futures::select::{Either, select};
+use embassy_net::{DhcpConfig, Runner, Stack, StackResources};
+use embassy_time::{Duration, Instant, Timer};
 use esp_hal::rng::Rng;
+use esp_radio::esp_now::EspNowManager;
 use esp_radio::wifi::{
     AuthMethod, ClientConfig, ModeConfig, WifiController, WifiDevice, WifiEvent, WifiStaState,
 };
+use heapless::String;
 use log::{error, info, warn};
-use ossm::motion::MotionObserver;
+use ossm::motion::{MotionObserver, MotionPhase};
 use pattern_engine::PatternSender;
 use web_telemetry::MachineInfo;
 
 use crate::mk_static;
+use crate::wifi_store::WifiStore;
 
-const WIFI_SSID: &str = env!(
-    "OSSM_WIFI_SSID",
-    "Set OSSM_WIFI_SSID (e.g. in .env) to build with the `websocket` feature"
-);
-const WIFI_PASSWORD: &str = env!(
-    "OSSM_WIFI_PASSWORD",
-    "Set OSSM_WIFI_PASSWORD (empty for an open network) to build with the `websocket` feature"
-);
+/// How long after boot remotes may change the WiFi settings.
+const PROVISIONING_WINDOW: Duration = Duration::from_secs(120);
 /// Sent to the DHCP server. Many routers make it resolvable, e.g. as `ossm.lan`.
 const HOSTNAME: &str = "ossm";
+/// The channel ESP-NOW uses without WiFi, and the M5 remote's default.
+const DIRECT_CHANNEL: u8 = 1;
 
 /// Sockets for the telemetry server plus one for DHCP.
 const SOCKETS: usize = web_telemetry::SOCKETS + 1;
 
-pub fn client_config() -> ModeConfig {
-    let auth_method = if WIFI_PASSWORD.is_empty() {
+/// Whether the current mode is [`WifiMode::Home`].
+static HOME_MODE: AtomicBool = AtomicBool::new(false);
+
+/// The mode to start in.
+pub fn initial_mode(store: Option<&mut WifiStore>) -> WifiMode {
+    if let Some(mode) = store.and_then(|store| store.load()) {
+        info!("Using the WiFi settings from a remote");
+        return mode;
+    }
+
+    match (option_env!("OSSM_WIFI_SSID"), option_env!("OSSM_WIFI_PASSWORD")) {
+        (Some(ssid), password) if !ssid.is_empty() => {
+            let mut home_ssid = String::new();
+            let mut home_password = String::new();
+            if home_ssid.push_str(ssid).is_err()
+                || home_password.push_str(password.unwrap_or("")).is_err()
+            {
+                error!("OSSM_WIFI_SSID or OSSM_WIFI_PASSWORD is too long");
+                return WifiMode::Direct;
+            }
+            WifiMode::Home {
+                ssid: home_ssid,
+                password: home_password,
+            }
+        }
+        _ => WifiMode::Direct,
+    }
+}
+
+fn client_config(ssid: &str, password: &str) -> ModeConfig {
+    let auth_method = if password.is_empty() {
         AuthMethod::None
     } else {
         AuthMethod::Wpa2Personal
@@ -37,17 +78,24 @@ pub fn client_config() -> ModeConfig {
 
     ModeConfig::Client(
         ClientConfig::default()
-            .with_ssid(WIFI_SSID.into())
-            .with_password(WIFI_PASSWORD.into())
+            .with_ssid(ssid.into())
+            .with_password(password.into())
             .with_auth_method(auth_method),
     )
 }
 
-/// Bring up the network on the started WiFi station and start the telemetry server.
+pub struct Network {
+    pub controller: &'static mut WifiController<'static>,
+    pub sta: WifiDevice<'static>,
+    pub esp_now: &'static EspNowManager<'static>,
+    pub mode: WifiMode,
+    pub store: Option<WifiStore>,
+}
+
+/// Bring up the network on the started WiFi and start the telemetry server.
 pub fn start(
     spawner: &Spawner,
-    controller: &'static mut WifiController<'static>,
-    sta: WifiDevice<'static>,
+    network: Network,
     motion: MotionObserver,
     patterns: &'static PatternSender,
     info: MachineInfo,
@@ -59,29 +107,129 @@ pub fn start(
     let seed = (rng.random() as u64) << 32 | rng.random() as u64;
 
     let (stack, runner) = embassy_net::new(
-        sta,
+        network.sta,
         embassy_net::Config::dhcpv4(dhcp),
         mk_static!(StackResources<SOCKETS>, StackResources::new()),
         seed,
     );
 
-    spawner.must_spawn(connection_task(controller));
+    let store = mk_static!(Option<WifiStore>, network.store);
+
+    spawner.must_spawn(connection_task(
+        network.controller,
+        network.esp_now,
+        network.mode,
+        motion.clone(),
+        store,
+    ));
     spawner.must_spawn(net_task(runner));
+    spawner.must_spawn(status_task(stack));
+    spawner.must_spawn(provisioning_window_task(motion.clone()));
 
     web_telemetry::start(spawner, stack, motion, patterns, info);
 }
 
-/// Keeps the WiFi connected and reconnects when the connection drops
+/// Applies the WiFi mode, keeps the WiFi connected and switches modes when a
+/// remote sends new settings.
 #[embassy_executor::task]
-async fn connection_task(controller: &'static mut WifiController<'static>) {
+async fn connection_task(
+    controller: &'static mut WifiController<'static>,
+    esp_now: &'static EspNowManager<'static>,
+    mut mode: WifiMode,
+    motion: MotionObserver,
+    store: &'static mut Option<WifiStore>,
+) {
+    let mut unsaved: Option<WifiMode> = None;
+
+    loop {
+        let next = match &mode {
+            WifiMode::Direct => {
+                HOME_MODE.store(false, Ordering::Release);
+                provisioning::set_status("direct");
+                info!("WiFi: direct mode, ESP-NOW on channel {}", DIRECT_CHANNEL);
+                wait_for_new_mode(&mode, &mut unsaved, store, &motion).await
+            }
+            WifiMode::Home { ssid, password } => {
+                HOME_MODE.store(true, Ordering::Release);
+                provisioning::set_status("home:connecting");
+                if let Err(err) = controller.set_config(&client_config(ssid, password)) {
+                    error!("Invalid WiFi configuration: {:?}", err);
+                }
+                match select(
+                    stay_connected(controller, ssid),
+                    wait_for_new_mode(&mode, &mut unsaved, store, &motion),
+                )
+                .await
+                {
+                    Either::First(never) => match never {},
+                    Either::Second(next) => {
+                        let _ = controller.disconnect_async().await;
+                        next
+                    }
+                }
+            }
+        };
+
+        if next == WifiMode::Direct {
+            // Back to the channel the remote uses without WiFi
+            if let Err(err) = esp_now.set_channel(DIRECT_CHANNEL) {
+                warn!("Could not set the ESP-NOW channel: {:?}", err);
+            }
+        }
+        mode = next;
+    }
+}
+
+/// Waits for settings from a remote that differ from `current`. Meanwhile
+/// stores settings that could not be stored yet, once the machine stands still.
+async fn wait_for_new_mode(
+    current: &WifiMode,
+    unsaved: &mut Option<WifiMode>,
+    store: &mut Option<WifiStore>,
+    motion: &MotionObserver,
+) -> WifiMode {
+    loop {
+        if let Some(pending) = unsaved.take() {
+            if is_moving(motion) {
+                *unsaved = Some(pending);
+            } else if let Some(store) = store.as_mut() {
+                // Retried on the next round if it fails
+                if !store.save(&pending) {
+                    *unsaved = Some(pending);
+                }
+            }
+        }
+
+        let request = if unsaved.is_some() {
+            // Check again soon whether it can be stored
+            match select(provisioning::REQUEST.wait(), Timer::after_millis(500)).await {
+                Either::First(request) => request,
+                Either::Second(()) => continue,
+            }
+        } else {
+            provisioning::REQUEST.wait().await
+        };
+
+        if &request != current {
+            *unsaved = Some(request.clone());
+            return request;
+        }
+    }
+}
+
+async fn stay_connected(
+    controller: &mut WifiController<'static>,
+    ssid: &str,
+) -> core::convert::Infallible {
     loop {
         if matches!(esp_radio::wifi::sta_state(), WifiStaState::Connected) {
             controller.wait_for_event(WifiEvent::StaDisconnected).await;
             warn!("WiFi disconnected");
+            provisioning::set_status("home:connecting");
             Timer::after(Duration::from_millis(2000)).await;
         }
 
-        info!("Connecting to WiFi '{}'", WIFI_SSID);
+        info!("Connecting to WiFi '{}'", ssid);
         match controller.connect_async().await {
             Ok(()) => info!("WiFi connected"),
             Err(err) => {
@@ -89,6 +237,46 @@ async fn connection_task(controller: &'static mut WifiController<'static>) {
                 Timer::after(Duration::from_millis(5000)).await;
             }
         }
+    }
+}
+
+fn is_moving(motion: &MotionObserver) -> bool {
+    matches!(
+        motion.state().phase,
+        MotionPhase::Moving | MotionPhase::Stopping
+    )
+}
+
+/// Remotes may change the WiFi settings shortly after boot, while the machine
+/// is not moving (switching modes moves ESP-NOW to another channel).
+#[embassy_executor::task]
+async fn provisioning_window_task(motion: MotionObserver) {
+    let end = Instant::now() + PROVISIONING_WINDOW;
+    info!(
+        "Remotes can change the WiFi settings for the next {}s",
+        PROVISIONING_WINDOW.as_secs()
+    );
+    while Instant::now() < end {
+        provisioning::set_allowed(!is_moving(&motion));
+        Timer::after_millis(200).await;
+    }
+    provisioning::set_allowed(false);
+    info!("WiFi settings locked until the next restart");
+}
+
+/// Reports the IP address to remotes
+#[embassy_executor::task]
+async fn status_task(stack: Stack<'static>) {
+    loop {
+        stack.wait_config_up().await;
+        if let Some(config) = stack.config_v4() {
+            if HOME_MODE.load(Ordering::Acquire) {
+                let mut status: String<32> = String::new();
+                let _ = write!(status, "home:{}", config.address.address());
+                provisioning::set_status(&status);
+            }
+        }
+        stack.wait_config_down().await;
     }
 }
 

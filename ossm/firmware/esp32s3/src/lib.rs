@@ -18,6 +18,8 @@ mod motor;
 #[cfg(feature = "websocket")]
 mod network;
 mod radio;
+#[cfg(feature = "websocket")]
+mod wifi_store;
 
 pub use indicator::Config as IndicatorConfig;
 pub use motor::Config as MotorConfig;
@@ -63,6 +65,9 @@ pub struct Config {
     pub timg0: TIMG0<'static>,
     pub sw_int: SW_INTERRUPT<'static>,
     pub cpu_ctrl: CPU_CTRL<'static>,
+    /// Stores WiFi settings sent by remotes (`websocket` feature).
+    #[cfg(feature = "websocket")]
+    pub flash: esp_hal::peripherals::FLASH<'static>,
 }
 
 #[embassy_executor::task]
@@ -88,8 +93,14 @@ pub struct Esp32s3 {
     radio: Option<(WIFI<'static>, BT<'static>)>,
     /// Kept from `start_indicator` for the telemetry server, which starts
     /// with the remotes.
-    #[cfg_attr(not(feature = "websocket"), allow(dead_code))]
+    #[cfg(feature = "websocket")]
     motion: Option<MotionObserver>,
+    /// WiFi settings loaded in `init`, before the motion core starts.
+    #[cfg(feature = "websocket")]
+    wifi: Option<(
+        ble_remote::provisioning::WifiMode,
+        Option<wifi_store::WifiStore>,
+    )>,
 }
 
 impl Esp32s3 {
@@ -100,7 +111,10 @@ impl Esp32s3 {
             indicator: None,
             core_1: None,
             radio: None,
+            #[cfg(feature = "websocket")]
             motion: None,
+            #[cfg(feature = "websocket")]
+            wifi: None,
         }
     }
 }
@@ -125,6 +139,14 @@ impl Platform for Esp32s3 {
         self.indicator = indicator::build(config.indicator);
         self.core_1 = Some((config.sw_int, config.cpu_ctrl));
         self.radio = Some((config.wifi, config.bt));
+
+        // Flash can only be read safely before the motion core starts
+        #[cfg(feature = "websocket")]
+        {
+            let mut store = wifi_store::WifiStore::new(config.flash);
+            let mode = network::initial_mode(store.as_mut());
+            self.wifi = Some((mode, store));
+        }
 
         let motor = motor::build(config.motor).await?;
 
@@ -175,20 +197,34 @@ impl Platform for Esp32s3 {
     }
 
     fn start_indicator(&mut self, motion: MotionObserver, patterns: PatternObserver) {
-        self.motion = Some(motion.clone());
+        #[cfg(feature = "websocket")]
+        {
+            self.motion = Some(motion.clone());
+        }
         indicator::start(&self.spawner, self.indicator.take(), motion, patterns);
     }
 
     fn start_remotes(&mut self, patterns: &'static PatternSender, limits: &MotionLimits) {
         let (wifi, bt) = self.radio.take().expect("start_remotes runs once");
+        #[cfg(feature = "websocket")]
+        let telemetry = match (self.motion.take(), self.wifi.take()) {
+            (Some(motion), Some((mode, store))) => Some(radio::Telemetry {
+                motion,
+                mode,
+                store,
+                update_interval_secs: UPDATE_INTERVAL_SECS,
+            }),
+            _ => None,
+        };
+
         radio::start(
             &self.spawner,
             wifi,
             bt,
             patterns,
             limits,
-            self.motion.take(),
-            UPDATE_INTERVAL_SECS,
+            #[cfg(feature = "websocket")]
+            telemetry,
         );
     }
 }
