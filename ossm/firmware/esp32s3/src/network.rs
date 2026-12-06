@@ -32,7 +32,8 @@ use crate::wifi_store::WifiStore;
 
 /// How long after boot remotes may change the WiFi settings.
 const PROVISIONING_WINDOW: Duration = Duration::from_secs(120);
-/// Sent to the DHCP server. Many routers make it resolvable, e.g. as `ossm.lan`.
+/// Sent to the DHCP server and answered over mDNS: the viewer is at
+/// `http://ossm.local/`.
 const HOSTNAME: &str = "ossm";
 /// The channel ESP-NOW uses without WiFi, and the M5 remote's default.
 const DIRECT_CHANNEL: u8 = 1;
@@ -129,7 +130,7 @@ pub fn start(
     spawner.must_spawn(status_task(stack));
     spawner.must_spawn(provisioning_window_task(motion.clone()));
 
-    web_telemetry::start(spawner, stack, motion, patterns, info);
+    web_telemetry::start(spawner, stack, motion, patterns, info, HOSTNAME);
 }
 
 /// Applies the WiFi mode, keeps the WiFi connected and switches modes when a
