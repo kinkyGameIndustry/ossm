@@ -46,6 +46,30 @@ pub enum WifiMode {
 pub static REQUEST: Signal<CriticalSectionRawMutex, WifiMode> = Signal::new();
 
 static ALLOWED: AtomicBool = AtomicBool::new(false);
+static CONTROL_CODE: Mutex<CriticalSectionRawMutex, RefCell<String<8>>> =
+    Mutex::new(RefCell::new(String::new()));
+
+/// The code that unlocks control over the WebSocket, readable by paired
+/// remotes only (e.g. to show it as a QR code). Empty: control is disabled.
+pub fn set_control_code(code: &str) {
+    CONTROL_CODE.lock(|cell| {
+        let mut value = cell.borrow_mut();
+        value.clear();
+        let _ = value.push_str(code);
+    });
+}
+
+pub(crate) fn control_code() -> String<8> {
+    CONTROL_CODE.lock(|cell| cell.borrow().clone())
+}
+
+/// Whether the link is encrypted (paired).
+pub(crate) fn encrypted<P: PacketPool>(connection: &Connection<'_, P>) -> bool {
+    connection
+        .security_level()
+        .map(|level| level.encrypted())
+        .unwrap_or(false)
+}
 static STATUS: Mutex<CriticalSectionRawMutex, RefCell<String<MAX_STATUS_LENGTH>>> =
     Mutex::new(RefCell::new(String::new()));
 
@@ -74,11 +98,7 @@ pub(crate) fn validate<P: PacketPool>(
     data: &[u8],
 ) -> Result<WifiMode, AttErrorCode> {
     // Checked first, so the remote knows it has to pair
-    let encrypted = connection
-        .security_level()
-        .map(|level| level.encrypted())
-        .unwrap_or(false);
-    if !encrypted {
+    if !encrypted(connection) {
         return Err(AttErrorCode::INSUFFICIENT_ENCRYPTION);
     }
     if !ALLOWED.load(Ordering::Acquire) {

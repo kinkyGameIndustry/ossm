@@ -35,6 +35,7 @@ const PATTERN_LIST_UUID: Uuid = uuid!("522b443a-4f53-534d-3000-420badbabe69");
 const PATTERN_DESCRIPTION_UUID: Uuid = uuid!("522b443a-4f53-534d-3010-420badbabe69");
 const WIFI_CONFIG_UUID: Uuid = uuid!("522b443a-4f53-534d-4000-420badbabe69");
 const WIFI_STATUS_UUID: Uuid = uuid!("522b443a-4f53-534d-4010-420badbabe69");
+const CONTROL_CODE_UUID: Uuid = uuid!("522b443a-4f53-534d-4020-420badbabe69");
 
 static CONNECTED: AtomicBool = AtomicBool::new(false);
 
@@ -74,6 +75,10 @@ struct OssmService {
     /// WiFi connection status, see `provisioning::set_status`.
     #[characteristic(uuid = WIFI_STATUS_UUID, read)]
     wifi_status: String<{ provisioning::MAX_STATUS_LENGTH }>,
+
+    /// Code that unlocks control over the WebSocket. Encrypted link only.
+    #[characteristic(uuid = CONTROL_CODE_UUID, read)]
+    control_code: String<8>,
 }
 
 fn get_all_patterns_json() -> String<MAX_PATTERN_LENGTH> {
@@ -293,6 +298,25 @@ async fn gatt_events_task<P: PacketPool>(
                     }
                     _ => None,
                 };
+                // The control code is only readable on an encrypted link
+                let code_read = matches!(
+                    &event,
+                    GattEvent::Read(read) if read.handle() == server.ossm_service.control_code.handle
+                );
+                if code_read {
+                    let reply = if provisioning::encrypted(connection.raw()) {
+                        server.set(&server.ossm_service.control_code, &provisioning::control_code())?;
+                        event.accept()
+                    } else {
+                        event.reject(AttErrorCode::INSUFFICIENT_ENCRYPTION)
+                    };
+                    match reply {
+                        Ok(reply) => reply.send().await,
+                        Err(e) => error!("[gatt] error sending response: {:?}", e),
+                    }
+                    continue;
+                }
+
                 if let Some(verdict) = wifi_verdict {
                     let reply = match &verdict {
                         Ok(_) => event.accept(),

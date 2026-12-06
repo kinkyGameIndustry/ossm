@@ -21,6 +21,9 @@ nav{display:flex;align-items:center;gap:16px;height:48px;padding:0 16px;border-b
 .spacer{flex:1}
 .pill{font-size:12px;padding:4px 10px;border-radius:999px;background:var(--accent-soft);color:var(--dim);white-space:nowrap}
 .pill.on{color:var(--ok)}.pill.off{color:var(--bad)}
+button.pill{border:0;cursor:pointer;font:inherit;font-size:12px}
+button.pill.ctl{background:var(--accent);color:#fff}
+.btn.stop{border-color:var(--bad);color:var(--bad)}
 .icon{border:0;background:var(--accent-soft);color:var(--accent);width:32px;height:32px;border-radius:8px}
 .wrap{display:grid;grid-template-columns:1fr 300px;gap:12px;padding:12px;max-width:1400px;margin:0 auto}
 @media (max-width:860px){.wrap{grid-template-columns:1fr}}
@@ -59,6 +62,7 @@ select:disabled,input:disabled{opacity:.75}
   <span class="brand">ossm-rs<sup>LIVE</sup></span>
   <div class="seg" id="modeSeg"><button data-v="live" class="on">Live</button><button data-v="preview">Preview</button></div>
   <span class="spacer"></span>
+  <button class="pill" id="ctrlBtn" hidden title="Control the machine with the code from the remote">🔒 Control</button>
   <span class="pill off" id="conn">connecting…</span>
   <button class="icon" id="theme" title="Toggle theme">◐</button>
 </nav>
@@ -68,6 +72,7 @@ select:disabled,input:disabled{opacity:.75}
       <canvas id="machine"></canvas>
       <div class="row">
         <button class="btn" id="play" hidden>▷ Play</button>
+        <span id="ctrl" hidden><button class="btn" id="cPlay">▶ Play</button> <button class="btn" id="cPause">❚❚ Pause</button> <button class="btn stop" id="cStop">■ Stop</button></span>
         <span class="badge" id="machineState"></span>
         <span class="spacer"></span>
         <span class="badge" id="readout"></span>
@@ -129,7 +134,7 @@ const S = {
   mode: "live", units: "rel", series: {p: true, v: false, a: false},
   preview: {...DEFAULTS}, device: null, duration: DEFAULTS.duration,
   info: {minPosition: 10, maxPosition: 190, rateHz: 100, patterns: [{idx: 0, name: "Simple Stroke", description: ""}]},  live: [], offset: null, count: 0, rateT: performance.now(), connected: false,
-  expected: null, recorder: null, playing: false, playT: 0, lastFrame: performance.now(),
+  expected: null, recorder: null, ws: null, control: false, code: null, pingTimer: null, lastSet: 0, playing: false, playT: 0, lastFrame: performance.now(),
 };
 const span = () => S.info.maxPosition - S.info.minPosition;
 const settings = () => S.mode === "live" && S.device ? S.device : S.preview;
@@ -191,17 +196,26 @@ function renderControls() {
   const sel = $("pattern");
   const options = S.info.patterns.map(p => `<option value="${p.idx}">${p.name}</option>`).join("");
   if (sel.dataset.options !== options) { sel.innerHTML = options; sel.dataset.options = options; }
-  sel.value = s.pattern;
-  const meta = S.info.patterns.find(p => p.idx === s.pattern);
+  // While controlling, the pattern chosen for Play until the machine plays it
+  const pattern = live && S.control && S.selected != null ? S.selected : s.pattern;
+  sel.value = pattern;
+  const meta = S.info.patterns.find(p => p.idx === pattern);
   $("patternDesc").textContent = meta ? meta.description : "";
   for (const k of SLIDERS) $(k).value = s[k];
   $("depthV").textContent = `${s.depth}%`; $("strokeV").textContent = `${s.stroke}%`;
   $("speedV").textContent = `${s.speed}%`; $("sensationV").textContent = (s.sensation / 100).toFixed(2);
   $("duration").value = S.duration; $("durationV").textContent = `${S.duration}s`;
-  for (const el of [sel, ...SLIDERS.map($)]) el.disabled = live;
+  for (const el of [sel, ...SLIDERS.map($)]) el.disabled = live && !S.control;
   $("modeNote").textContent = live
-    ? (S.device ? "Follows the machine. Change settings with your remote." : "Waiting for the machine…")
+    ? (S.control ? "You control the machine. It stops when this page closes or loses the connection."
+      : S.device ? "Follows the machine. Change settings with your remote." : "Waiting for the machine…")
     : "Try settings without changing the machine.";
+  $("ctrl").hidden = !(live && S.control);
+  const paused = S.device && S.device.engine === "paused";
+  $("cPause").textContent = paused ? "▶ Resume" : "❚❚ Pause";
+  $("ctrlBtn").hidden = !S.info.control;
+  $("ctrlBtn").textContent = S.control ? "● In control" : "🔒 Control";
+  $("ctrlBtn").classList.toggle("ctl", S.control);
   $("play").hidden = live; $("liveCard").hidden = !live;
   $("reset").disabled = live;
   $("expTitle").textContent = live ? "Expected trajectory for the current machine settings" : "Expected trajectory";
@@ -215,8 +229,60 @@ $("modeSeg").onclick = e => {
   setSeg("modeSeg", v); renderControls(); recompute(true);
 };
 $("unitSeg").onclick = e => { const v = e.target.dataset.v; if (!v) return; S.units = v; setSeg("unitSeg", v); updateStats(); };
-$("pattern").onchange = e => { S.preview.pattern = +e.target.value; renderControls(); recompute(); };
-for (const k of SLIDERS) $(k).oninput = e => { S.preview[k] = +e.target.value; renderControls(); recompute(); };
+$("pattern").onchange = e => {
+  const idx = +e.target.value;
+  if (S.mode === "live" && S.control && S.device) {
+    // Switches the running pattern; otherwise Play starts it
+    S.selected = idx;
+    if (S.device.engine === "playing" || S.device.engine === "paused") send({type: "play", pattern: idx});
+  } else {
+    S.preview.pattern = idx;
+  }
+  renderControls(); recompute();
+};
+for (const k of SLIDERS) $(k).oninput = e => {
+  const value = +e.target.value;
+  if (S.mode === "live" && S.control && S.device) {
+    S.device[k] = value;
+    sendSetting(k, value);
+  } else {
+    S.preview[k] = value;
+  }
+  renderControls(); recompute();
+};
+// ---- Control ----
+function send(message) { if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify(message)); }
+const pendingSet = {};
+function sendSetting(k, value) {
+  pendingSet[k] = value / 100;
+  S.lastSet = Date.now();
+  // At most 10 updates per second
+  if (!S.setTimer) S.setTimer = setTimeout(() => {
+    send({type: "set", ...pendingSet});
+    for (const key in pendingSet) delete pendingSet[key];
+    S.setTimer = null;
+  }, 100);
+}
+function setControl(on) {
+  S.control = on;
+  S.selected = null;
+  clearInterval(S.pingTimer);
+  // The machine stops if it does not hear from the controlling page for 2 s
+  if (on) S.pingTimer = setInterval(() => send({type: "ping"}), 500);
+  renderControls();
+}
+function authenticate() { if (S.code && S.info.control) send({type: "auth", code: S.code}); }
+$("ctrlBtn").onclick = () => {
+  if (S.control) return;
+  const code = prompt("Control code (shown by the M5 remote's QR code):");
+  if (code) { S.code = code.trim(); authenticate(); }
+};
+$("cPlay").onclick = () => send({type: "play", pattern: S.selected ?? settings().pattern});
+$("cPause").onclick = () => send({type: S.device && S.device.engine === "paused" ? "resume" : "pause"});
+$("cStop").onclick = () => send({type: "stop"});
+// A link from the remote's QR code carries the code: http://ossm.local/#code=123456
+const hashCode = new URLSearchParams(location.hash.slice(1)).get("code");
+if (hashCode) { S.code = hashCode; history.replaceState(null, "", location.pathname); }
 $("duration").oninput = e => { S.duration = +e.target.value; renderControls(); recompute(); };
 $("reset").onclick = () => { S.preview = {...DEFAULTS}; S.duration = DEFAULTS.duration; renderControls(); recompute(); };
 $("play").onclick = () => {
@@ -228,9 +294,11 @@ for (const cb of document.querySelectorAll("[data-s]")) cb.onchange = () => { S.
 // ---- WebSocket ----
 function connect() {
   const ws = new WebSocket(`ws://${location.host}/ws`);
+  S.ws = ws;
   ws.onopen = () => { S.connected = true; $("conn").textContent = "● connected"; $("conn").className = "pill on"; };
   ws.onclose = () => {
     S.connected = false; S.offset = null; S.live = [];
+    if (S.control) setControl(false);
     $("conn").textContent = "● disconnected"; $("conn").className = "pill off";
     setTimeout(connect, 1000);
   };
@@ -238,6 +306,17 @@ function connect() {
     const m = JSON.parse(ev.data);
     if (m.type === "hello") {
       S.info = m; $("stFw").textContent = `protocol ${m.protocol}`; renderControls(); recompute(true);
+      authenticate();
+    } else if (m.type === "auth") {
+      if (m.ok) { setControl(true); }
+      else {
+        S.code = null; setControl(false);
+        alert({code: "Wrong control code.", busy: "Another page controls the machine.", disabled: "Control is disabled."}[m.reason] || "Control refused.");
+      }
+    } else if (m.type === "control" && m.state === "lost") {
+      setControl(false);
+    } else if (m.type === "error") {
+      console.warn("OSSM:", m.message);
     } else if (m.type === "motion") {
       const now = performance.now(), dev = m.t / 1000;
       S.offset = S.offset === null ? now - dev : Math.min(S.offset + 0.001, now - dev);
@@ -252,6 +331,9 @@ function connect() {
         depth: pct(m.depth), stroke: pct(m.stroke), speed: pct(m.speed), sensation: pct(m.sensation),
         engine: m.engine,
       };
+      if ((m.engine === "playing" || m.engine === "paused") && m.pattern === S.selected) S.selected = null;
+      // While controlling, keep what was just set until the machine confirms it
+      if (S.control && Date.now() - S.lastSet < 500) return;
       if (S.mode === "live") { renderControls(); recompute(); }
     }
   };

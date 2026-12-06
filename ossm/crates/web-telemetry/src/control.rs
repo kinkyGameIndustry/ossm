@@ -1,0 +1,172 @@
+//! Controlling the machine over the WebSocket.
+//!
+//! A client unlocks control by sending the control code (6 digits, new at
+//! every start, readable over an encrypted BLE link, e.g. shown by the M5
+//! remote as a QR code). One client controls at a time. It must send a
+//! message at least every [`HEARTBEAT_TIMEOUT`]; if it goes quiet or
+//! disconnects, the machine stops.
+
+use core::sync::atomic::{AtomicU8, Ordering};
+
+use embassy_time::Duration;
+
+/// A controlling client that is silent for this long stops the machine.
+pub const HEARTBEAT_TIMEOUT: Duration = Duration::from_millis(2000);
+/// Wrong codes before the connection is closed.
+pub const MAX_CODE_FAILURES: u8 = 3;
+
+/// The connection that controls the machine: 0 = none, else connection id + 1.
+static CONTROLLER: AtomicU8 = AtomicU8::new(0);
+
+/// Take control for connection `id`. False if another connection has it.
+pub fn take(id: usize) -> bool {
+    let me = id as u8 + 1;
+    match CONTROLLER.compare_exchange(0, me, Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) => true,
+        Err(current) => current == me,
+    }
+}
+
+/// Give up control, if connection `id` has it.
+pub fn release(id: usize) {
+    let _ = CONTROLLER.compare_exchange(id as u8 + 1, 0, Ordering::AcqRel, Ordering::Acquire);
+}
+
+/// Compare without leaking how many leading digits were right.
+pub fn code_matches(expected: &[u8], given: &str) -> bool {
+    let given = given.as_bytes();
+    if expected.is_empty() || expected.len() != given.len() {
+        return false;
+    }
+    expected.iter().zip(given).fold(0u8, |diff, (a, b)| diff | (a ^ b)) == 0
+}
+
+/// A message from a client.
+#[derive(Debug, PartialEq)]
+pub enum Command<'a> {
+    Auth(&'a str),
+    Ping,
+    Play(usize),
+    Pause,
+    Resume,
+    Stop,
+    /// Any of: speed, depth, stroke (0..1), sensation (-1..1)
+    Set {
+        speed: Option<f64>,
+        depth: Option<f64>,
+        stroke: Option<f64>,
+        sensation: Option<f64>,
+    },
+}
+
+/// Parse a message like `{"type":"play","pattern":3}`. Only flat objects with
+/// string and number values are supported.
+pub fn parse(text: &str) -> Option<Command<'_>> {
+    match string_field(text, "type")? {
+        "auth" => Some(Command::Auth(string_field(text, "code")?)),
+        "ping" => Some(Command::Ping),
+        "play" => {
+            let pattern = number_field(text, "pattern")?;
+            (0.0..256.0).contains(&pattern)
+                .then(|| pattern as usize)
+                .filter(|idx| *idx as f64 == pattern)
+                .map(Command::Play)
+        }
+        "pause" => Some(Command::Pause),
+        "resume" => Some(Command::Resume),
+        "stop" => Some(Command::Stop),
+        "set" => {
+            let set = Command::Set {
+                speed: number_field(text, "speed"),
+                depth: number_field(text, "depth"),
+                stroke: number_field(text, "stroke"),
+                sensation: number_field(text, "sensation"),
+            };
+            (set != Command::Set { speed: None, depth: None, stroke: None, sensation: None })
+                .then_some(set)
+        }
+        _ => None,
+    }
+}
+
+/// The raw value after `"key":`
+fn raw_field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    let mut rest = text;
+    loop {
+        let start = rest.find('"')?;
+        let after = &rest[start + 1..];
+        let end = after.find('"')?;
+        let name = &after[..end];
+        let tail = after[end + 1..].trim_start();
+        if name == key {
+            if let Some(value) = tail.strip_prefix(':') {
+                return Some(value.trim_start());
+            }
+        }
+        rest = &after[end + 1..];
+    }
+}
+
+fn string_field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    let value = raw_field(text, key)?.strip_prefix('"')?;
+    Some(&value[..value.find('"')?])
+}
+
+fn number_field(text: &str, key: &str) -> Option<f64> {
+    let value = raw_field(text, key)?;
+    let end = value
+        .find(|c: char| !(c.is_ascii_digit() || matches!(c, '-' | '+' | '.' | 'e' | 'E')))
+        .unwrap_or(value.len());
+    let number: f64 = value[..end].parse().ok()?;
+    number.is_finite().then_some(number)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_commands() {
+        assert_eq!(parse(r#"{"type":"auth","code":"042137"}"#), Some(Command::Auth("042137")));
+        assert_eq!(parse(r#"{"type":"ping"}"#), Some(Command::Ping));
+        assert_eq!(parse(r#"{ "type" : "play" , "pattern" : 7 }"#), Some(Command::Play(7)));
+        assert_eq!(parse(r#"{"type":"stop"}"#), Some(Command::Stop));
+        assert_eq!(
+            parse(r#"{"type":"set","speed":0.5,"sensation":-0.25}"#),
+            Some(Command::Set { speed: Some(0.5), depth: None, stroke: None, sensation: Some(-0.25) })
+        );
+    }
+
+    #[test]
+    fn rejects_bad_messages() {
+        assert_eq!(parse(r#"{"type":"play","pattern":-1}"#), None);
+        assert_eq!(parse(r#"{"type":"play","pattern":1.5}"#), None);
+        assert_eq!(parse(r#"{"type":"play"}"#), None);
+        assert_eq!(parse(r#"{"type":"set"}"#), None);
+        assert_eq!(parse(r#"{"type":"set","speed":"fast"}"#), None);
+        assert_eq!(parse(r#"{"type":"explode"}"#), None);
+        assert_eq!(parse("not json"), None);
+        // A value that looks like a key does not count
+        assert_eq!(parse(r#"{"note":"type","type":"pause"}"#), Some(Command::Pause));
+    }
+
+    #[test]
+    fn codes() {
+        assert!(code_matches(b"123456", "123456"));
+        assert!(!code_matches(b"123456", "123457"));
+        assert!(!code_matches(b"123456", "12345"));
+        assert!(!code_matches(b"", ""));
+    }
+
+    #[test]
+    fn one_controller() {
+        assert!(take(0));
+        assert!(take(0));
+        assert!(!take(1));
+        release(1);
+        assert!(!take(1));
+        release(0);
+        assert!(take(1));
+        release(1);
+    }
+}

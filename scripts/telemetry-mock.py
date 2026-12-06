@@ -31,6 +31,12 @@ FILES = {
 
 MIN_POS, MAX_POS, MAX_VEL, MAX_ACC, RATE_HZ = 10.0, 190.0, 600.0, 30000.0, 100
 STATE = {"engine": "playing", "pattern": 0, "depth": 0.8, "stroke": 0.6, "speed": 0.4, "sensation": 0.0}
+# Unlocks control, like the code the machine makes at every start (`--code`)
+CONTROL_CODE = "123456"
+HEARTBEAT_TIMEOUT = 2.0
+CONTROLLER = None  # the connection in control
+PHASE = 0.0  # stroke progress, advances while playing
+CLIENTS = 0  # open streams, which share advancing PHASE
 START = time.monotonic()
 
 
@@ -51,16 +57,18 @@ def patterns() -> list:
 
 
 def motion(t: float) -> dict:
-    """A smooth stroke between depth - stroke and depth, like Simple Stroke (see pattern.rs)."""
+    """A smooth stroke between depth - stroke and depth, like Simple Stroke (see pattern.rs).
+    Moves only while playing; faster with more speed."""
     span = MAX_POS - MIN_POS
     stroke = min(STATE["stroke"], STATE["depth"])
     hi = MIN_POS + span * STATE["depth"]
     lo = MIN_POS + span * (STATE["depth"] - stroke)
-    w = 2 * math.pi * 0.6
-    position = lo + (hi - lo) * (1 - math.cos(w * t)) / 2
-    velocity = (hi - lo) / 2 * w * math.sin(w * t)
-    acceleration = (hi - lo) / 2 * w * w * math.cos(w * t)
-    return {"type": "motion", "t": int(t * 1_000_000), "phase": "moving",
+    playing = STATE["engine"] == "playing"
+    w = 2 * math.pi * (0.2 + 1.2 * STATE["speed"]) if playing else 0.0
+    position = lo + (hi - lo) * (1 - math.cos(PHASE)) / 2
+    velocity = (hi - lo) / 2 * w * math.sin(PHASE)
+    acceleration = (hi - lo) / 2 * w * w * math.cos(PHASE)
+    return {"type": "motion", "t": int(t * 1_000_000), "phase": "moving" if playing else "ready",
             "position": round(position, 2), "velocity": round(velocity, 1),
             "acceleration": round(acceleration), "target": round(hi if velocity >= 0 else lo, 2)}
 
@@ -76,13 +84,61 @@ def frame(payload: bytes, opcode: int = 0x1) -> bytes:
     return header + payload
 
 
+def handle_message(text: str, session: dict) -> list:
+    """Same rules as ossm/crates/web-telemetry/src/control.rs. Returns replies."""
+    global CONTROLLER
+    session["last"] = time.monotonic()
+    try:
+        m = json.loads(text)
+    except ValueError:
+        return [{"type": "error", "message": "unknown message"}]
+    kind = m.get("type")
+    if kind == "ping":
+        return []
+    if kind == "auth":
+        if str(m.get("code")) != CONTROL_CODE:
+            return [{"type": "auth", "ok": False, "reason": "code"}]
+        if CONTROLLER not in (None, session["id"]):
+            return [{"type": "auth", "ok": False, "reason": "busy"}]
+        CONTROLLER = session["id"]
+        print("client in control")
+        return [{"type": "auth", "ok": True}]
+    if CONTROLLER != session["id"]:
+        return [{"type": "error", "message": "not in control"}]
+    if kind == "play" and isinstance(m.get("pattern"), int) and 0 <= m["pattern"] < len(patterns()):
+        STATE.update(engine="playing", pattern=m["pattern"])
+    elif kind == "pause":
+        STATE["engine"] = "paused"
+    elif kind == "resume":
+        STATE["engine"] = "playing"
+    elif kind == "stop":
+        STATE["engine"] = "idle"
+    elif kind == "set":
+        for key, low in (("speed", 0), ("depth", 0), ("stroke", 0), ("sensation", -1)):
+            if isinstance(m.get(key), (int, float)):
+                STATE[key] = min(1.0, max(low, float(m[key])))
+    else:
+        return [{"type": "error", "message": "unknown message"}]
+    return []
+
+
+def stop_control(session: dict, reason: str) -> None:
+    global CONTROLLER
+    if CONTROLLER == session["id"]:
+        CONTROLLER = None
+        STATE["engine"] = "idle"
+        print(f"controlling client {reason}, stopping")
+
+
 async def stream(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    global PHASE
+    session = {"id": id(writer), "last": time.monotonic()}
     hello = {"type": "hello", "protocol": 1, "rateHz": RATE_HZ, "minPosition": MIN_POS,
              "maxPosition": MAX_POS, "maxVelocity": MAX_VEL, "maxAcceleration": MAX_ACC,
-             "patterns": patterns()}
+             "control": True, "patterns": patterns()}
     writer.write(frame(json.dumps(hello).encode()))
 
-    async def read_until_close():
+    async def read_messages():
         while True:
             head = await reader.readexactly(2)
             length = head[1] & 0x7F
@@ -90,16 +146,29 @@ async def stream(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> 
                 length = int.from_bytes(await reader.readexactly(2), "big")
             elif length == 127:
                 length = int.from_bytes(await reader.readexactly(8), "big")
-            await reader.readexactly(4 + length)  # mask + payload
-            if head[0] & 0x0F == 0x8:
+            mask = await reader.readexactly(4)
+            payload = bytes(b ^ mask[i % 4] for i, b in enumerate(await reader.readexactly(length)))
+            opcode = head[0] & 0x0F
+            if opcode == 0x8:
                 return
+            if opcode == 0x1:
+                for reply in handle_message(payload.decode(errors="replace"), session):
+                    writer.write(frame(json.dumps(reply).encode()))
 
-    closer = asyncio.ensure_future(read_until_close())
+    closer = asyncio.ensure_future(read_messages())
     tick = 0
     try:
         while not closer.done():
+            if CONTROLLER == session["id"] and time.monotonic() - session["last"] > HEARTBEAT_TIMEOUT:
+                stop_control(session, "went quiet")
+                writer.write(frame(json.dumps({"type": "control", "state": "lost"}).encode()))
             if tick % (RATE_HZ // 4) == 0:
-                writer.write(frame(json.dumps({"type": "state", **STATE}).encode()))
+                # Like the firmware: no pattern while the engine is idle
+                active = STATE["engine"] in ("playing", "paused")
+                state = {**STATE, "pattern": STATE["pattern"] if active else None}
+                writer.write(frame(json.dumps({"type": "state", **state}).encode()))
+            if STATE["engine"] == "playing":
+                PHASE += 2 * math.pi * (0.2 + 1.2 * STATE["speed"]) / RATE_HZ / max(1, CLIENTS)
             writer.write(frame(json.dumps(motion(time.monotonic() - START)).encode()))
             await writer.drain()
             tick += 1
@@ -108,6 +177,7 @@ async def stream(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> 
         await writer.drain()
     finally:
         closer.cancel()
+        stop_control(session, "disconnected")
 
 
 async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -124,7 +194,12 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> 
             accept = base64.b64encode(hashlib.sha1((key + WS_GUID).encode()).digest()).decode()
             writer.write(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
                           f"Connection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n").encode())
-            await stream(reader, writer)
+            global CLIENTS
+            CLIENTS += 1
+            try:
+                await stream(reader, writer)
+            finally:
+                CLIENTS -= 1
         elif path in FILES:
             name, content_type = FILES[path]
             body = (ASSETS / name).read_bytes()
@@ -140,11 +215,15 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> 
 
 
 async def main() -> None:
+    global CONTROL_CODE
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8080)
+    parser.add_argument("--code", default="123456", help="control code (default %(default)s)")
     args = parser.parse_args()
+    CONTROL_CODE = args.code
     print(f"{len(patterns())} patterns. Viewer: http://localhost:{args.port}/   Stream: ws://localhost:{args.port}/ws")
+    print(f"Control: http://localhost:{args.port}/#code={CONTROL_CODE}")
     server = await asyncio.start_server(handle, args.host, args.port)
     async with server:
         await server.serve_forever()

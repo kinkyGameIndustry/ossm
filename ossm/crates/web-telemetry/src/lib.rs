@@ -12,6 +12,7 @@
 
 extern crate alloc;
 
+pub mod control;
 mod json;
 pub mod mdns;
 mod server;
@@ -29,6 +30,9 @@ pub const HTTP_PORT: u16 = 80;
 /// Number of sockets the server needs from the network stack: the clients
 /// plus one for mDNS.
 pub const SOCKETS: usize = MAX_CLIENTS + 1;
+
+/// The 6 ASCII digits that unlock control over the WebSocket, see [`control`].
+pub type ControlCode = [u8; 6];
 
 /// Machine information sent to clients when they connect.
 #[derive(Debug, Clone, Copy)]
@@ -54,7 +58,8 @@ impl MachineInfo {
 }
 
 /// Start serving on `stack`. Spawns [`MAX_CLIENTS`] connection tasks, and
-/// answers mDNS queries for `<hostname>.local`.
+/// answers mDNS queries for `<hostname>.local`. With a `control_code`,
+/// clients that send it can control the machine (see [`control`]).
 pub fn start(
     spawner: &Spawner,
     stack: Stack<'static>,
@@ -62,6 +67,7 @@ pub fn start(
     patterns: &'static PatternSender,
     info: MachineInfo,
     hostname: &'static str,
+    control_code: Option<ControlCode>,
 ) {
     for id in 0..MAX_CLIENTS {
         spawner.must_spawn(server::connection_task(
@@ -70,6 +76,7 @@ pub fn start(
             motion.clone(),
             patterns,
             info,
+            control_code,
         ));
     }
     spawner.must_spawn(server::status_task(stack));
