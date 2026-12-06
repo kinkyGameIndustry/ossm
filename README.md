@@ -29,10 +29,12 @@ Together, these make the project easier to understand, safer to modify, and more
 
 ## Live viewer and WiFi telemetry
 
-Optionally the machine joins your WiFi and streams its motion in real time, with a live viewer in
-the style of the web simulator and a WebSocket stream for your own apps. The
-[M5 remote](https://github.com/kinkyGameIndustry/OSSM-M5-Remote/tree/home-wifi-channel) can switch
-it between direct and home WiFi. See [WebSocket telemetry](docs/websocket-telemetry.md).
+Optionally the machine joins your WiFi and streams its motion in real time, with a live viewer at
+http://ossm.local/ in the style of the web simulator and a WebSocket stream for your own apps,
+which can also control it with a code from the remote. The
+[M5 remote](https://github.com/kinkyGameIndustry/OSSM-M5-Remote/tree/home-wifi-channel) switches
+it between direct and home WiFi, offers every pattern and shows the viewer as a QR code. See
+[WebSocket telemetry](docs/websocket-telemetry.md).
 
 ![Live viewer](docs/images/websocket-telemetry/1-live.png)
 
