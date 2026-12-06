@@ -6,6 +6,7 @@ mod build_info;
 pub use build_info::BuildMeta;
 mod command;
 pub mod fault;
+pub mod homing;
 mod limits;
 pub mod logging;
 mod mechanical;

@@ -315,11 +315,16 @@ impl<'a, B: Board> MotionController<'a, B> {
     /// Run the homing sequence. Transitions to `Ready` on success, stays
     /// `Disabled` on failure.
     async fn home(&mut self) -> Result<(), B::Error> {
+        crate::homing::started();
+        let started = embassy_time::Instant::now();
         if let Err(e) = self.board.home().await {
             log::error!("Board home failed: {:?}", e);
             self.transition(MotionState::Disabled);
+            crate::homing::failed();
             return Err(e);
         }
+        let duration_ms = started.elapsed().as_millis().min(u32::MAX as u64) as u32;
+        crate::homing::succeeded(duration_ms);
 
         self.input.control_interface = ControlInterface::Position;
         self.input.current_position[0] = 0.0;
@@ -549,6 +554,9 @@ impl<'a, B: Board> MotionController<'a, B> {
 
     fn transition(&mut self, new_state: MotionState) {
         self.state = new_state;
+        if new_state == MotionState::Disabled {
+            crate::homing::lost();
+        }
         self.publish_state();
         self.channels.motion_state.publish_phase(self.phase());
     }
