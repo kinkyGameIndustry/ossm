@@ -8,7 +8,7 @@ description = "HTTP + WebSocket server streaming real-time motion telemetry, wit
 ossm = { package = "ossm-core", path = "../../core" }
 pattern-engine = { path = "../pattern-engine" }
 
-embassy-net = { version = "0.7.1", features = ["tcp", "proto-ipv4", "medium-ethernet"] }
+embassy-net = { version = "0.7.1", features = ["tcp", "udp", "multicast", "proto-ipv4", "medium-ethernet"] }
 embassy-executor = { version = "0.9.1" }
 embassy-sync = { version = "0.7", default-features = false }
 embassy-time = { version = "0.5.1" }

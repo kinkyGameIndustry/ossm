@@ -13,6 +13,7 @@
 extern crate alloc;
 
 mod json;
+pub mod mdns;
 mod server;
 
 use embassy_executor::Spawner;
@@ -25,8 +26,9 @@ use pattern_engine::PatternSender;
 pub const MAX_CLIENTS: usize = 3;
 /// TCP port of the server.
 pub const HTTP_PORT: u16 = 80;
-/// Number of sockets the server needs from the network stack.
-pub const SOCKETS: usize = MAX_CLIENTS;
+/// Number of sockets the server needs from the network stack: the clients
+/// plus one for mDNS.
+pub const SOCKETS: usize = MAX_CLIENTS + 1;
 
 /// Machine information sent to clients when they connect.
 #[derive(Debug, Clone, Copy)]
@@ -51,13 +53,15 @@ impl MachineInfo {
     }
 }
 
-/// Start serving on `stack`. Spawns [`MAX_CLIENTS`] connection tasks.
+/// Start serving on `stack`. Spawns [`MAX_CLIENTS`] connection tasks, and
+/// answers mDNS queries for `<hostname>.local`.
 pub fn start(
     spawner: &Spawner,
     stack: Stack<'static>,
     motion: MotionObserver,
     patterns: &'static PatternSender,
     info: MachineInfo,
+    hostname: &'static str,
 ) {
     for id in 0..MAX_CLIENTS {
         spawner.must_spawn(server::connection_task(
@@ -69,5 +73,6 @@ pub fn start(
         ));
     }
     spawner.must_spawn(server::status_task(stack));
+    spawner.must_spawn(mdns::mdns_task(stack, hostname));
     info!("Web telemetry started on port {}", HTTP_PORT);
 }
