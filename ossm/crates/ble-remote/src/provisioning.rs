@@ -63,6 +63,25 @@ pub(crate) fn control_code() -> String<8> {
     CONTROL_CODE.lock(|cell| cell.borrow().clone())
 }
 
+/// Length of the access key as text (base64url, 32 bytes).
+pub const ACCESS_KEY_LENGTH: usize = 43;
+static ACCESS_KEY: Mutex<CriticalSectionRawMutex, RefCell<String<ACCESS_KEY_LENGTH>>> =
+    Mutex::new(RefCell::new(String::new()));
+
+/// The key every WebSocket client needs, readable by paired remotes only
+/// (e.g. to show the viewer address with it as a QR code).
+pub fn set_access_key(key: &str) {
+    ACCESS_KEY.lock(|cell| {
+        let mut value = cell.borrow_mut();
+        value.clear();
+        let _ = value.push_str(key);
+    });
+}
+
+pub(crate) fn access_key() -> String<ACCESS_KEY_LENGTH> {
+    ACCESS_KEY.lock(|cell| cell.borrow().clone())
+}
+
 /// Whether the link is encrypted (paired).
 pub(crate) fn encrypted<P: PacketPool>(connection: &Connection<'_, P>) -> bool {
     connection

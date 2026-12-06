@@ -3,7 +3,9 @@
 //! - `GET /`   a built-in live viewer in the style of the web simulator
 //! - `GET /ws` (or any path with `Upgrade: websocket`) the telemetry stream
 //!
-//! The stream is read-only: the machine can not be controlled through it.
+//! Every WebSocket client must know the machine's access key: the session is
+//! authenticated and encrypted (see [`secure`]). Clients that also know the
+//! control code can control the machine (see [`control`]).
 //! See `docs/websocket-telemetry.md` for the protocol.
 //!
 //! The platform brings up the network and hands over an [`embassy_net::Stack`];
@@ -15,6 +17,7 @@ extern crate alloc;
 pub mod control;
 mod json;
 pub mod mdns;
+pub mod secure;
 mod server;
 
 use embassy_executor::Spawner;
@@ -22,6 +25,7 @@ use embassy_net::Stack;
 use log::info;
 use ossm::{MotionLimits, MotionObserver};
 use pattern_engine::PatternSender;
+pub use secure::AccessKey;
 
 /// Maximum number of simultaneously connected clients (HTTP or WebSocket).
 pub const MAX_CLIENTS: usize = 3;
@@ -33,6 +37,17 @@ pub const SOCKETS: usize = MAX_CLIENTS + 1;
 
 /// The 6 ASCII digits that unlock control over the WebSocket, see [`control`].
 pub type ControlCode = [u8; 6];
+
+/// What protects the WebSocket.
+#[derive(Clone, Copy)]
+pub struct Security {
+    /// Clients must know it to connect, see [`secure`].
+    pub key: AccessKey,
+    /// Unlocks control, see [`control`]. `None` disables control.
+    pub control_code: Option<ControlCode>,
+    /// Fills a buffer with cryptographically secure random bytes.
+    pub random: fn(&mut [u8]),
+}
 
 /// Machine information sent to clients when they connect.
 #[derive(Debug, Clone, Copy)]
@@ -58,8 +73,7 @@ impl MachineInfo {
 }
 
 /// Start serving on `stack`. Spawns [`MAX_CLIENTS`] connection tasks, and
-/// answers mDNS queries for `<hostname>.local`. With a `control_code`,
-/// clients that send it can control the machine (see [`control`]).
+/// answers mDNS queries for `<hostname>.local`.
 pub fn start(
     spawner: &Spawner,
     stack: Stack<'static>,
@@ -67,7 +81,7 @@ pub fn start(
     patterns: &'static PatternSender,
     info: MachineInfo,
     hostname: &'static str,
-    control_code: Option<ControlCode>,
+    security: Security,
 ) {
     for id in 0..MAX_CLIENTS {
         spawner.must_spawn(server::connection_task(
@@ -76,7 +90,7 @@ pub fn start(
             motion.clone(),
             patterns,
             info,
-            control_code,
+            security,
         ));
     }
     spawner.must_spawn(server::status_task(stack));

@@ -21,6 +21,8 @@ pub struct Telemetry {
     pub motion: MotionObserver,
     pub mode: ble_remote::provisioning::WifiMode,
     pub store: Option<crate::wifi_store::WifiStore>,
+    /// The stored WebSocket access key
+    pub key: Option<web_telemetry::AccessKey>,
     pub update_interval_secs: f64,
 }
 
@@ -69,6 +71,7 @@ pub fn start(
                 esp_now: manager,
                 mode: telemetry.mode,
                 store: telemetry.store,
+                key: telemetry.key,
             },
             telemetry.motion,
             patterns,

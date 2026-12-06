@@ -3,13 +3,15 @@
 use alloc::string::String;
 use core::fmt::Write;
 
-use ossm::{MotionPhase, MotionSample};
+use ossm::fault::Fault;
+use ossm::homing::{HomingInfo, HomingStatus};
+use ossm::{MotionPhase, MotionSample, MotionState};
 use pattern_engine::{EnginePhase, PatternState, pattern_list};
 
 use crate::MachineInfo;
 
 /// Version of the message format. Incremented on breaking changes.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 pub fn hello(info: &MachineInfo, control: bool) -> String {
     let mut out = String::with_capacity(4096);
@@ -38,21 +40,73 @@ pub fn hello(info: &MachineInfo, control: bool) -> String {
     out
 }
 
-pub fn motion(sample: &MotionSample, out: &mut heapless::String<256>) {
+/// `torque`: the motor's current torque limit (0..1)
+pub fn motion<const N: usize>(sample: &MotionSample, torque: f32, out: &mut heapless::String<N>) {
     out.clear();
     let _ = write!(
         out,
-        r#"{{"type":"motion","t":{},"phase":"{}","position":{:.2},"velocity":{:.1},"acceleration":{:.0},"target":{:.2}}}"#,
+        r#"{{"type":"motion","t":{},"phase":"{}","position":{:.2},"velocity":{:.1},"acceleration":{:.0},"target":{:.2},"torque":{:.2}}}"#,
         sample.timestamp_us,
         motion_phase(sample.phase),
         sample.position_mm,
         sample.velocity_mm_s,
         sample.acceleration_mm_s2,
         sample.target_mm,
+        torque,
     );
 }
 
-pub fn state(phase: EnginePhase, state: &PatternState, out: &mut heapless::String<256>) {
+/// Machine status: motor, calibration (homing), faults, connections.
+pub struct Status {
+    pub motion: MotionState,
+    pub homing: HomingInfo,
+    pub fault: Option<Fault>,
+    pub uptime_ms: u64,
+    pub clients: u8,
+    /// `free`, `you` or `other`
+    pub control: &'static str,
+}
+
+/// The parts of [`Status`] that are sent as soon as they change
+#[derive(Clone, Copy, PartialEq)]
+pub struct StatusKey(MotionPhase, HomingInfo, Option<Fault>, u8, &'static str);
+
+impl Status {
+    pub fn key(&self) -> StatusKey {
+        StatusKey(self.motion.phase, self.homing, self.fault, self.clients, self.control)
+    }
+}
+
+pub fn status<const N: usize>(status: &Status, out: &mut heapless::String<N>) {
+    out.clear();
+    let homing = match status.homing.status {
+        HomingStatus::NotHomed => "not_homed",
+        HomingStatus::Homing => "homing",
+        HomingStatus::Homed => "homed",
+        HomingStatus::Failed => "failed",
+    };
+    let fault = match status.fault {
+        None => "null",
+        Some(Fault::MotorUnresponsive) => r#""motor_unresponsive""#,
+        Some(Fault::MotorPowerCycle) => r#""motor_power_cycle""#,
+        Some(Fault::BoardSetup) => r#""board_setup""#,
+    };
+    let _ = write!(
+        out,
+        r#"{{"type":"status","motor":"{}","homing":"{}","homingCount":{},"homingMs":{},"fault":{},"torque":{:.2},"uptime":{},"clients":{},"control":"{}"}}"#,
+        motion_phase(status.motion.phase),
+        homing,
+        status.homing.count,
+        status.homing.last_duration_ms,
+        fault,
+        status.motion.torque,
+        status.uptime_ms / 1000,
+        status.clients,
+        status.control,
+    );
+}
+
+pub fn state<const N: usize>(phase: EnginePhase, state: &PatternState, out: &mut heapless::String<N>) {
     out.clear();
     let (engine, pattern) = match phase {
         EnginePhase::Idle => ("idle", None),

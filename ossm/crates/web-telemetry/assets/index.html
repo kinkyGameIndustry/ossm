@@ -54,6 +54,8 @@ select:disabled,input:disabled{opacity:.75}
 .stats{display:grid;grid-template-columns:1fr auto;gap:4px 8px;font-size:12px}
 .stats span:nth-child(odd){color:var(--dim)}.stats span:nth-child(even){text-align:right;font-variant-numeric:tabular-nums}
 .note{font-size:12px;color:var(--dim);margin:0 0 12px}
+aside h2.sub{font-size:13px;margin:0 0 8px}
+.stats .good{color:var(--ok)}.stats .warn{color:var(--bad)}
 .wide{width:100%}
 </style>
 </head>
@@ -63,6 +65,7 @@ select:disabled,input:disabled{opacity:.75}
   <div class="seg" id="modeSeg"><button data-v="live" class="on">Live</button><button data-v="preview">Preview</button></div>
   <span class="spacer"></span>
   <button class="pill" id="ctrlBtn" hidden title="Control the machine with the code from the remote">🔒 Control</button>
+  <button class="pill" id="keyBtn" title="Enter the machine's access key">🔑 Key</button>
   <span class="pill off" id="conn">connecting…</span>
   <button class="icon" id="theme" title="Toggle theme">◐</button>
 </nav>
@@ -108,6 +111,18 @@ select:disabled,input:disabled{opacity:.75}
     <hr>
     <div class="field"><div class="lbl"><span>Duration</span><span id="durationV"></span></div><input type="range" id="duration" min="2" max="60"></div>
     <hr>
+    <h2 class="sub">Machine status</h2>
+    <div class="stats" id="status">
+      <span>Motor</span><span id="stMotor">–</span>
+      <span>Calibration</span><span id="stHoming">–</span>
+      <span>Fault</span><span id="stFault">–</span>
+      <span>Torque limit</span><span id="stTorque">–</span>
+      <span>Position</span><span id="stPos">–</span>
+      <span>Uptime</span><span id="stUptime">–</span>
+      <span>Connected apps</span><span id="stClients">–</span>
+      <span>Connection</span><span id="stSecure">–</span>
+    </div>
+    <hr>
     <div class="stats">
       <span>Duration</span><span id="stDur">–</span>
       <span>Peak velocity</span><span id="stVel">–</span>
@@ -124,6 +139,8 @@ select:disabled,input:disabled{opacity:.75}
 // The pattern engine compiled to WebAssembly (bindings/trajectory-recorder):
 // the same code that runs on the machine and in the web simulator.
 import initRecorder, { TrajectoryRecorder } from "./trajectory_recorder.js";
+// The encrypted session with the machine (see docs/websocket-telemetry.md, "Security")
+import { startSession, decodeKey } from "./ossm-secure.js";
 // ---- State ----
 // Settings in slider units: depth/stroke/speed in %, sensation -100..100
 const DEFAULTS = {pattern: 0, depth: 75, stroke: 50, speed: 75, sensation: 0, duration: 20};
@@ -251,7 +268,9 @@ for (const k of SLIDERS) $(k).oninput = e => {
   renderControls(); recompute();
 };
 // ---- Control ----
-function send(message) { if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify(message)); }
+function send(message) {
+  if (S.ws && S.ws.readyState === 1 && S.session) S.ws.send(S.session.encrypt(JSON.stringify(message)));
+}
 const pendingSet = {};
 function sendSetting(k, value) {
   pendingSet[k] = value / 100;
@@ -280,9 +299,23 @@ $("ctrlBtn").onclick = () => {
 $("cPlay").onclick = () => send({type: "play", pattern: S.selected ?? settings().pattern});
 $("cPause").onclick = () => send({type: S.device && S.device.engine === "paused" ? "resume" : "pause"});
 $("cStop").onclick = () => send({type: "stop"});
-// A link from the remote's QR code carries the code: http://ossm.local/#code=123456
-const hashCode = new URLSearchParams(location.hash.slice(1)).get("code");
-if (hashCode) { S.code = hashCode; history.replaceState(null, "", location.pathname); }
+// A link from the remote's QR code carries the key and the code:
+// http://ossm.local/#key=<access key>&code=123456 (the part after # is never sent over the network)
+const hash = new URLSearchParams(location.hash.slice(1));
+if (hash.get("code")) S.code = hash.get("code");
+// Remembered once the machine accepted it
+S.keyText = hash.get("key") || "";
+if (!decodeKey(S.keyText)) { try { S.keyText = localStorage.getItem("ossm-key") || ""; } catch (e) {} }
+S.key = decodeKey(S.keyText);
+if (location.hash) history.replaceState(null, "", location.pathname);
+function askKey(reason) {
+  const text = prompt(`${reason}\n\nAccess key (43 characters; the M5 remote's viewer QR code contains it, and the machine logs it at start):`);
+  const key = text && decodeKey(text);
+  if (!key) return false;
+  S.key = key; S.keyText = text.trim();
+  return true;
+}
+$("keyBtn").onclick = () => { if (askKey("Connect with another key.") && S.ws) S.ws.close(); };
 $("duration").oninput = e => { S.duration = +e.target.value; renderControls(); recompute(); };
 $("reset").onclick = () => { S.preview = {...DEFAULTS}; S.duration = DEFAULTS.duration; renderControls(); recompute(); };
 $("play").onclick = () => {
@@ -292,19 +325,43 @@ $("play").onclick = () => {
 for (const cb of document.querySelectorAll("[data-s]")) cb.onchange = () => { S.series[cb.dataset.s] = cb.checked; };
 
 // ---- WebSocket ----
+function setConn(text, on) { $("conn").textContent = text; $("conn").className = on ? "pill on" : "pill off"; }
 function connect() {
   const ws = new WebSocket(`ws://${location.host}/ws`);
-  S.ws = ws;
-  ws.onopen = () => { S.connected = true; $("conn").textContent = "● connected"; $("conn").className = "pill on"; };
-  ws.onclose = () => {
-    S.connected = false; S.offset = null; S.live = [];
+  ws.binaryType = "arraybuffer";
+  S.ws = ws; S.session = null;
+  ws.onopen = () => setConn("● securing…", false);
+  ws.onclose = ev => {
+    S.connected = false; S.offset = null; S.live = []; S.session = null; S.status = null;
     if (S.control) setControl(false);
-    $("conn").textContent = "● disconnected"; $("conn").className = "pill off";
+    renderStatus();
+    if (ev.code === 4001) { try { if (localStorage.getItem("ossm-key") === S.keyText) localStorage.removeItem("ossm-key"); } catch (e) {} }
+    if (ev.code === 4001 && !askKey("This key does not fit the machine.")) {
+      setConn("● wrong key", false);
+      return; // reconnects after a new key via 🔑
+    }
+    setConn("● disconnected", false);
     setTimeout(connect, 1000);
   };
   ws.onmessage = ev => {
-    const m = JSON.parse(ev.data);
+    if (typeof ev.data === "string") {
+      // Only the handshake is plain text: the machine sends a salt, the page proves it knows the key
+      const m = JSON.parse(ev.data);
+      if (m.type !== "handshake" || !m.salt) return;
+      if (!S.key && !askKey("The machine needs its access key.")) { setConn("● no key", false); ws.onclose = null; ws.close(); return; }
+      S.session = startSession(S.key, m);
+      ws.send(S.session.reply);
+      return;
+    }
+    const text = S.session && S.session.decrypt(ev.data);
+    if (text === null || text === undefined) { ws.close(); return; } // not from the machine
+    handle(JSON.parse(text));
+  };
+}
+function handle(m) {
     if (m.type === "hello") {
+      S.connected = true; setConn("● connected", true);
+      try { localStorage.setItem("ossm-key", S.keyText); } catch (e) {}
       S.info = m; $("stFw").textContent = `protocol ${m.protocol}`; renderControls(); recompute(true);
       authenticate();
     } else if (m.type === "auth") {
@@ -317,12 +374,15 @@ function connect() {
       setControl(false);
     } else if (m.type === "error") {
       console.warn("OSSM:", m.message);
+    } else if (m.type === "status") {
+      S.status = m; renderStatus();
     } else if (m.type === "motion") {
       const now = performance.now(), dev = m.t / 1000;
       S.offset = S.offset === null ? now - dev : Math.min(S.offset + 0.001, now - dev);
       S.live.push({t: dev, p: m.position, v: m.velocity, a: m.acceleration});
       while (S.live.length && S.live[0].t < dev - (LIVE_WINDOW_S + 1) * 1000) S.live.shift();
       S.count++;
+      S.lastMotion = m;
     } else if (m.type === "state") {
       const pct = x => Math.round(x * 100);
       S.device = {
@@ -336,8 +396,31 @@ function connect() {
       if (S.control && Date.now() - S.lastSet < 500) return;
       if (S.mode === "live") { renderControls(); recompute(); }
     }
-  };
 }
+const MOTOR = {disabled: "Off", enabled: "On", ready: "Ready", moving: "Moving", stopping: "Stopping", paused: "Paused"};
+const HOMING = {not_homed: "Not calibrated", homing: "Calibrating…", homed: "Calibrated", failed: "Calibration failed"};
+const FAULT = {motor_unresponsive: "Motor does not respond", motor_power_cycle: "Power cycle the motor", board_setup: "Board setup failed"};
+function renderStatus() {
+  const m = S.status, set = (id, text, cls = "") => { $(id).textContent = text; $(id).className = cls; };
+  if (!m) {
+    for (const id of ["stMotor", "stHoming", "stFault", "stTorque", "stPos", "stUptime", "stClients"]) set(id, "–");
+    set("stSecure", S.session ? "securing…" : "–");
+    return;
+  }
+  set("stMotor", MOTOR[m.motor] || m.motor);
+  const homing = HOMING[m.homing] || m.homing;
+  set("stHoming", m.homing === "homed" && m.homingMs ? `${homing} (${(m.homingMs / 1000).toFixed(1)} s)` : homing,
+    m.homing === "homed" ? "good" : m.homing === "failed" ? "warn" : "");
+  set("stFault", m.fault ? (FAULT[m.fault] || m.fault) : "None", m.fault ? "warn" : "good");
+  set("stTorque", `${Math.round(m.torque * 100)}%`);
+  const lm = S.lastMotion;
+  set("stPos", lm ? `${(lm.position - S.info.minPosition).toFixed(1)} mm` : "–");
+  const up = m.uptime;
+  set("stUptime", up >= 3600 ? `${Math.floor(up / 3600)} h ${Math.floor(up / 60) % 60} min` : `${Math.floor(up / 60)} min ${up % 60} s`);
+  set("stClients", `${m.clients}${m.control === "other" ? " · another app controls" : ""}`);
+  set("stSecure", "🔒 encrypted", "good");
+}
+setInterval(() => { if (S.status) renderStatus(); }, 250);
 
 // ---- Drawing helpers ----
 function fit(c) {

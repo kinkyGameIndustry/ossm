@@ -1,6 +1,7 @@
-//! Persists the WiFi settings a remote sent (`websocket` feature).
+//! Persists the WiFi settings a remote sent and the WebSocket access key
+//! (`websocket` feature).
 //!
-//! One record in the last sector of the `nvs` partition. Nothing else uses
+//! Two records in the last sector of the `nvs` partition. Nothing else uses
 //! that partition in this firmware.
 
 use ble_remote::provisioning::{MAX_PASSWORD_LENGTH, MAX_SSID_LENGTH, WifiMode};
@@ -25,6 +26,12 @@ const CRC_OFFSET: usize = 8 + MAX_SSID_LENGTH + MAX_PASSWORD_LENGTH;
 const RECORD_SIZE: usize = CRC_OFFSET + 4;
 
 const CRC: Crc<u32> = Crc::<u32>::new(&CRC_32_ISO_HDLC);
+
+/// The access key record: magic, version, key, crc
+const KEY_MAGIC: [u8; 4] = *b"OSKY";
+const KEY_RECORD_OFFSET: u32 = 512;
+const KEY_CRC_OFFSET: usize = 5 + 32;
+const KEY_RECORD_SIZE: usize = KEY_CRC_OFFSET + 4;
 
 pub struct WifiStore {
     flash: FlashStorage<'static>,
@@ -67,6 +74,42 @@ impl WifiStore {
         let mut record = [0u8; RECORD_SIZE];
         self.flash.read(self.offset, &mut record).ok()?;
         decode(&record)
+    }
+
+    /// The stored WebSocket access key, if any. Same restriction as [`new`](Self::new).
+    pub fn load_key(&mut self) -> Option<[u8; 32]> {
+        let mut record = [0u8; KEY_RECORD_SIZE];
+        self.flash.read(self.offset + KEY_RECORD_OFFSET, &mut record).ok()?;
+        if record[..4] != KEY_MAGIC || record[4] != VERSION {
+            return None;
+        }
+        let crc = u32::from_le_bytes(record[KEY_CRC_OFFSET..].try_into().ok()?);
+        if crc != CRC.checksum(&record[..KEY_CRC_OFFSET]) {
+            warn!("Stored access key is corrupt");
+            return None;
+        }
+        record[5..KEY_CRC_OFFSET].try_into().ok()
+    }
+
+    /// Store the WebSocket access key. Same restriction as [`save`](Self::save).
+    pub fn save_key(&mut self, key: &[u8; 32]) -> bool {
+        let mut record = [0u8; KEY_RECORD_SIZE];
+        record[..4].copy_from_slice(&KEY_MAGIC);
+        record[4] = VERSION;
+        record[5..KEY_CRC_OFFSET].copy_from_slice(key);
+        let crc = CRC.checksum(&record[..KEY_CRC_OFFSET]);
+        record[KEY_CRC_OFFSET..].copy_from_slice(&crc.to_le_bytes());
+        let offset = self.offset + KEY_RECORD_OFFSET;
+        match critical_section::with(|_| self.flash.write(offset, &record)) {
+            Ok(()) => {
+                info!("Stored the access key");
+                true
+            }
+            Err(err) => {
+                warn!("Could not store the access key: {:?}", err);
+                false
+            }
+        }
     }
 
     /// Store `mode`.

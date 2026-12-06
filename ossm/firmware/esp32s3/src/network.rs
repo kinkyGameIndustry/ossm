@@ -16,7 +16,7 @@ use embassy_executor::Spawner;
 use embassy_futures::select::{Either, select};
 use embassy_net::{DhcpConfig, Runner, Stack, StackResources};
 use embassy_time::{Duration, Instant, Timer};
-use esp_hal::rng::Rng;
+use esp_hal::rng::{Rng, Trng};
 use esp_radio::esp_now::EspNowManager;
 use esp_radio::wifi::{
     AuthMethod, ClientConfig, ModeConfig, WifiController, WifiDevice, WifiEvent, WifiStaState,
@@ -25,7 +25,7 @@ use heapless::String;
 use log::{error, info, warn};
 use ossm::motion::{MotionObserver, MotionPhase};
 use pattern_engine::PatternSender;
-use web_telemetry::MachineInfo;
+use web_telemetry::{AccessKey, MachineInfo, Security};
 
 use crate::mk_static;
 use crate::wifi_store::WifiStore;
@@ -94,6 +94,8 @@ pub struct Network {
     pub esp_now: &'static EspNowManager<'static>,
     pub mode: WifiMode,
     pub store: Option<WifiStore>,
+    /// The stored WebSocket access key
+    pub key: Option<web_telemetry::AccessKey>,
 }
 
 /// Bring up the network on the started WiFi and start the telemetry server.
@@ -117,7 +119,9 @@ pub fn start(
         seed,
     );
 
-    let store = mk_static!(Option<WifiStore>, network.store);
+    let mut store = network.store;
+    let key = access_key(network.key, store.as_mut(), &motion);
+    let store = mk_static!(Option<WifiStore>, store);
 
     spawner.must_spawn(connection_task(
         network.controller,
@@ -135,8 +139,62 @@ pub fn start(
     if let Ok(text) = core::str::from_utf8(&code) {
         provisioning::set_control_code(text);
     }
+    let key_text = web_telemetry::secure::encode_key(&key);
+    provisioning::set_access_key(&key_text);
+    // Whoever reads the serial log has the machine at hand anyway
+    info!("WebSocket access key: {}", key_text.as_str());
 
-    web_telemetry::start(spawner, stack, motion, patterns, info, HOSTNAME, Some(code));
+    let security = Security {
+        key,
+        control_code: Some(code),
+        random: fill_random,
+    };
+    web_telemetry::start(spawner, stack, motion, patterns, info, HOSTNAME, security);
+}
+
+/// The WebSocket access key: `OSSM_WS_KEY` from the build, else the stored
+/// one, else a new random key that is stored for the next starts.
+fn access_key(
+    stored: Option<AccessKey>,
+    store: Option<&mut WifiStore>,
+    motion: &MotionObserver,
+) -> AccessKey {
+    if let Some(text) = option_env!("OSSM_WS_KEY").filter(|text| !text.is_empty()) {
+        match web_telemetry::secure::decode_key(text) {
+            Some(key) => return key,
+            None => error!("OSSM_WS_KEY is not 32 bytes in base64url, ignoring it"),
+        }
+    }
+    if let Some(key) = stored {
+        return key;
+    }
+
+    let mut key = [0u8; 32];
+    match Trng::try_new() {
+        Ok(trng) => trng.read(&mut key),
+        Err(_) => {
+            // Not expected: the radio is running, which feeds the generator
+            warn!("No true random source, the access key is only kept until restart");
+            Rng::new().read(&mut key);
+            return key;
+        }
+    }
+    match store {
+        // Writing parks the motion core, see `WifiStore::save`
+        Some(store) if !is_moving(motion) => {
+            store.save_key(&key);
+        }
+        _ => warn!("Could not store the new access key, a new one is made at the next start"),
+    }
+    key
+}
+
+/// Cryptographically secure random bytes for the WebSocket handshake
+fn fill_random(buf: &mut [u8]) {
+    match Trng::try_new() {
+        Ok(trng) => trng.read(buf),
+        Err(_) => Rng::new().read(buf),
+    }
 }
 
 /// Applies the WiFi mode, keeps the WiFi connected and switches modes when a
