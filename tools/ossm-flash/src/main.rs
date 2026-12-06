@@ -56,6 +56,7 @@ enum Indicator {
 enum Feature {
     Motor(Motor),
     Indicator(Indicator),
+    WebSocket,
 }
 
 struct VariantSpec {
@@ -64,6 +65,8 @@ struct VariantSpec {
     target: &'static str,
     motor: Motor,
     indicator: Indicator,
+    /// Build in the WiFi telemetry server. Enabled when `OSSM_WIFI_SSID` is set.
+    websocket: bool,
 }
 
 impl Variant {
@@ -75,6 +78,7 @@ impl Variant {
                 target: "xtensa-esp32s3-none-elf",
                 motor: Motor::Rs485,
                 indicator: Indicator::Ws2812b,
+                websocket: false,
             },
             Variant::Waveshare => VariantSpec {
                 workspace: "ossm/firmware/esp32s3",
@@ -82,6 +86,7 @@ impl Variant {
                 target: "xtensa-esp32s3-none-elf",
                 motor: Motor::Rs485,
                 indicator: Indicator::Led,
+                websocket: false,
             },
             Variant::SeeedXiao => VariantSpec {
                 workspace: "ossm/firmware/esp32s3",
@@ -89,6 +94,7 @@ impl Variant {
                 target: "xtensa-esp32s3-none-elf",
                 motor: Motor::Rs485,
                 indicator: Indicator::Led,
+                websocket: false,
             },
             Variant::OssmReference => VariantSpec {
                 workspace: "ossm/firmware/esp32",
@@ -96,6 +102,7 @@ impl Variant {
                 target: "xtensa-esp32-none-elf",
                 motor: Motor::Stepdir,
                 indicator: Indicator::Ws2812b,
+                websocket: false,
             },
         }
     }
@@ -126,16 +133,25 @@ impl Feature {
         match self {
             Feature::Motor(motor) => Some(motor.feature()),
             Feature::Indicator(indicator) => indicator.feature(),
+            Feature::WebSocket => Some("websocket"),
         }
     }
 }
 
 impl VariantSpec {
     fn features(&self) -> Vec<Feature> {
-        vec![
+        let mut features = vec![
             Feature::Motor(self.motor),
             Feature::Indicator(self.indicator),
-        ]
+        ];
+        if self.websocket {
+            features.push(Feature::WebSocket);
+        }
+        features
+    }
+
+    fn supports_websocket(&self) -> bool {
+        self.workspace == "ossm/firmware/esp32s3"
     }
 
     fn cargo_features(&self) -> String {
@@ -233,6 +249,17 @@ fn main() -> Result<()> {
     let mut spec = cli.variant.spec();
     if let Some(motor) = cli.motor {
         spec.motor = motor;
+    }
+
+    // WiFi credentials (e.g. from `.env`, which `just` loads) opt into the
+    // telemetry server. See docs/websocket-telemetry.md.
+    if std::env::var("OSSM_WIFI_SSID").is_ok_and(|ssid| !ssid.is_empty()) {
+        if spec.supports_websocket() {
+            eprintln!("ossm-flash: OSSM_WIFI_SSID is set, building with WebSocket telemetry");
+            spec.websocket = true;
+        } else {
+            eprintln!("ossm-flash: OSSM_WIFI_SSID is set, but {} has no WebSocket telemetry support", spec.bin);
+        }
     }
 
     let elf = if cli.no_build {

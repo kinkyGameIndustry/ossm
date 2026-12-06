@@ -15,6 +15,8 @@ compile_error!(
 mod board;
 mod indicator;
 mod motor;
+#[cfg(feature = "websocket")]
+mod network;
 mod radio;
 
 pub use indicator::Config as IndicatorConfig;
@@ -84,6 +86,10 @@ pub struct Esp32s3 {
     indicator: Option<indicator::Output>,
     core_1: Option<(SW_INTERRUPT<'static>, CPU_CTRL<'static>)>,
     radio: Option<(WIFI<'static>, BT<'static>)>,
+    /// Kept from `start_indicator` for the telemetry server, which starts
+    /// with the remotes.
+    #[cfg_attr(not(feature = "websocket"), allow(dead_code))]
+    motion: Option<MotionObserver>,
 }
 
 impl Esp32s3 {
@@ -94,6 +100,7 @@ impl Esp32s3 {
             indicator: None,
             core_1: None,
             radio: None,
+            motion: None,
         }
     }
 }
@@ -168,11 +175,20 @@ impl Platform for Esp32s3 {
     }
 
     fn start_indicator(&mut self, motion: MotionObserver, patterns: PatternObserver) {
+        self.motion = Some(motion.clone());
         indicator::start(&self.spawner, self.indicator.take(), motion, patterns);
     }
 
     fn start_remotes(&mut self, patterns: &'static PatternSender, limits: &MotionLimits) {
         let (wifi, bt) = self.radio.take().expect("start_remotes runs once");
-        radio::start(&self.spawner, wifi, bt, patterns, limits);
+        radio::start(
+            &self.spawner,
+            wifi,
+            bt,
+            patterns,
+            limits,
+            self.motion.take(),
+            UPDATE_INTERVAL_SECS,
+        );
     }
 }

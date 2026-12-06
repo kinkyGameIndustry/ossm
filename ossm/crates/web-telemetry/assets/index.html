@@ -1,0 +1,421 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OSSM Live</title>
+<link rel="icon" href="data:,">
+<style>
+:root{--bg:#f6f6f8;--card:#fff;--fg:#1d1b22;--dim:#6e6a78;--line:#e4e2ea;--grid:#eeedf2;--accent:#8b45d9;--accent-soft:#f1e8fc;--vel:#7fd3e6;--acc:#f7c97a;--ok:#2f9e60;--bad:#d64545;--rail:#c9ccd3;--rod:#9aa0aa;--body:#a855f7;--body2:#8b45d9;--track:#e6e3ec}
+:root[data-theme=dark]{--bg:#121116;--card:#1c1a22;--fg:#ecebf1;--dim:#9c97a8;--line:#2d2a35;--grid:#26232d;--accent:#b07cf0;--accent-soft:#2d2240;--rail:#4a4d55;--rod:#7d838d;--track:#2f2c37}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#121116;--card:#1c1a22;--fg:#ecebf1;--dim:#9c97a8;--line:#2d2a35;--grid:#26232d;--accent:#b07cf0;--accent-soft:#2d2240;--rail:#4a4d55;--rod:#7d838d;--track:#2f2c37}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif}
+button{font:inherit;color:inherit;cursor:pointer}
+nav{display:flex;align-items:center;gap:16px;height:48px;padding:0 16px;border-bottom:1px solid var(--line);background:var(--card)}
+.brand{font-weight:700;font-size:16px}.brand sup{font-size:9px;color:var(--accent);margin-left:2px}
+.seg{display:flex;background:var(--track);border-radius:8px;padding:2px}
+.seg button{border:0;background:transparent;padding:5px 14px;border-radius:6px;color:var(--dim)}
+.seg button.on{background:var(--card);color:var(--fg);box-shadow:0 1px 2px #0002}
+.spacer{flex:1}
+.pill{font-size:12px;padding:4px 10px;border-radius:999px;background:var(--accent-soft);color:var(--dim);white-space:nowrap}
+.pill.on{color:var(--ok)}.pill.off{color:var(--bad)}
+.icon{border:0;background:var(--accent-soft);color:var(--accent);width:32px;height:32px;border-radius:8px}
+.wrap{display:grid;grid-template-columns:1fr 300px;gap:12px;padding:12px;max-width:1400px;margin:0 auto}
+@media (max-width:860px){.wrap{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px}
+.main{display:flex;flex-direction:column;gap:12px;min-width:0}
+canvas{display:block;width:100%}
+#machine{height:230px}
+.row{display:flex;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap}
+.btn{border:1px solid var(--accent);color:var(--accent);background:transparent;border-radius:8px;padding:6px 12px}
+.btn:disabled{opacity:.4;cursor:default}
+.badge{font-size:12px;color:var(--dim)}
+.legend{display:flex;gap:14px;align-items:center;margin-bottom:6px;flex-wrap:wrap}
+.legend label{display:flex;gap:6px;align-items:center;color:var(--dim);cursor:pointer}
+.legend input{appearance:none;width:14px;height:14px;border-radius:3px;margin:0;border:2px solid var(--c);background:transparent}
+.legend input:checked{background:var(--c)}
+.legend input:checked+span{color:var(--fg);font-weight:600}
+.legend .title{font-weight:600;margin-right:auto}
+.chart{height:200px}
+aside h2{font-size:17px;margin:2px 0 12px}
+aside hr{border:0;border-top:1px solid var(--line);margin:12px 0}
+.field{margin-bottom:10px}
+.field .lbl{display:flex;justify-content:space-between;margin-bottom:4px}
+.field .lbl span:last-child{color:var(--dim);font-variant-numeric:tabular-nums}
+select{width:100%;padding:7px 8px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);font:inherit}
+input[type=range]{width:100%;accent-color:var(--accent)}
+select:disabled,input:disabled{opacity:.75}
+.seg.full{display:grid;grid-template-columns:1fr 1fr}
+.stats{display:grid;grid-template-columns:1fr auto;gap:4px 8px;font-size:12px}
+.stats span:nth-child(odd){color:var(--dim)}.stats span:nth-child(even){text-align:right;font-variant-numeric:tabular-nums}
+.note{font-size:12px;color:var(--dim);margin:0 0 12px}
+.wide{width:100%}
+</style>
+</head>
+<body>
+<nav>
+  <span class="brand">ossm-rs<sup>LIVE</sup></span>
+  <div class="seg" id="modeSeg"><button data-v="live" class="on">Live</button><button data-v="preview">Preview</button></div>
+  <span class="spacer"></span>
+  <span class="pill off" id="conn">connecting…</span>
+  <button class="icon" id="theme" title="Toggle theme">◐</button>
+</nav>
+<div class="wrap">
+  <div class="main">
+    <div class="card">
+      <canvas id="machine"></canvas>
+      <div class="row">
+        <button class="btn" id="play" hidden>▷ Play</button>
+        <span class="badge" id="machineState"></span>
+        <span class="spacer"></span>
+        <span class="badge" id="readout"></span>
+      </div>
+    </div>
+    <div class="card" id="liveCard">
+      <div class="legend"><span class="title">Live</span><span class="badge">last 10 s</span></div>
+      <canvas class="chart" id="liveChart"></canvas>
+    </div>
+    <div class="card">
+      <div class="legend">
+        <span class="title" id="expTitle">Expected trajectory</span>
+        <label style="--c:var(--accent)"><input type="checkbox" data-s="p" checked><span>Position</span></label>
+        <label style="--c:var(--vel)"><input type="checkbox" data-s="v"><span>Velocity</span></label>
+        <label style="--c:var(--acc)"><input type="checkbox" data-s="a"><span>Acceleration</span></label>
+      </div>
+      <canvas class="chart" id="expChart"></canvas>
+    </div>
+  </div>
+  <aside class="card">
+    <h2>Pattern Trajectory</h2>
+    <p class="note" id="modeNote"></p>
+    <div class="field"><div class="lbl"><span>Pattern</span><span></span></div><select id="pattern"></select></div>
+    <p class="note" id="patternDesc"></p>
+    <hr>
+    <div class="field"><div class="lbl"><span>Depth</span><span id="depthV"></span></div><input type="range" id="depth" min="0" max="100"></div>
+    <div class="field"><div class="lbl"><span>Stroke</span><span id="strokeV"></span></div><input type="range" id="stroke" min="0" max="100"></div>
+    <div class="field"><div class="lbl"><span>Velocity</span><span id="speedV"></span></div><input type="range" id="speed" min="0" max="100"></div>
+    <div class="field"><div class="lbl"><span>Sensation</span><span id="sensationV"></span></div><input type="range" id="sensation" min="-100" max="100"></div>
+    <hr>
+    <div class="field"><div class="lbl"><span>Units</span><span></span></div>
+      <div class="seg full" id="unitSeg"><button data-v="rel" class="on">Relative</button><button data-v="abs">Absolute</button></div></div>
+    <hr>
+    <div class="field"><div class="lbl"><span>Duration</span><span id="durationV"></span></div><input type="range" id="duration" min="2" max="60"></div>
+    <hr>
+    <div class="stats">
+      <span>Duration</span><span id="stDur">–</span>
+      <span>Peak velocity</span><span id="stVel">–</span>
+      <span>Peak accel</span><span id="stAcc">–</span>
+      <span>Samples</span><span id="stN">–</span>
+      <span>Live samples/s</span><span id="stRate">–</span>
+      <span>Telemetry</span><span id="stFw">–</span>
+    </div>
+    <hr>
+    <button class="btn wide" id="reset">↺ Reset Defaults</button>
+  </aside>
+</div>
+<script type="module">
+// The pattern engine compiled to WebAssembly (bindings/trajectory-recorder):
+// the same code that runs on the machine and in the web simulator.
+import initRecorder, { TrajectoryRecorder } from "./trajectory_recorder.js";
+// ---- State ----
+// Settings in slider units: depth/stroke/speed in %, sensation -100..100
+const DEFAULTS = {pattern: 0, depth: 75, stroke: 50, speed: 75, sensation: 0, duration: 20};
+const DELAY_MS = 80;        // live playback delay to smooth out WiFi jitter
+const LIVE_WINDOW_S = 10;
+const $ = id => document.getElementById(id);
+const S = {
+  mode: "live", units: "rel", series: {p: true, v: false, a: false},
+  preview: {...DEFAULTS}, device: null, duration: DEFAULTS.duration,
+  info: {minPosition: 10, maxPosition: 190, rateHz: 100, patterns: [{idx: 0, name: "Simple Stroke", description: ""}]},  live: [], offset: null, count: 0, rateT: performance.now(), connected: false,
+  expected: null, recorder: null, playing: false, playT: 0, lastFrame: performance.now(),
+};
+const span = () => S.info.maxPosition - S.info.minPosition;
+const settings = () => S.mode === "live" && S.device ? S.device : S.preview;
+
+// ---- Theme ----
+try { const t = localStorage.getItem("ossm-theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
+$("theme").onclick = () => {
+  const dark = getComputedStyle(document.documentElement).getPropertyValue("--bg").trim() === "#121116";
+  document.documentElement.dataset.theme = dark ? "light" : "dark";
+  try { localStorage.setItem("ossm-theme", document.documentElement.dataset.theme); } catch (e) {}
+};
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+// ---- Simulation (firmware pattern code compiled to WebAssembly) ----
+async function loadSim() {
+  try {
+    await initRecorder();
+    S.recorder = new TrajectoryRecorder();
+    recompute(true);
+  } catch (e) {
+    console.error(e);
+    $("expTitle").textContent = "Expected trajectory (simulator unavailable)";
+  }
+}
+let lastKey = "";
+function recompute(force) {
+  if (!S.recorder) return;
+  const s = settings(), key = [s.pattern, s.depth, s.stroke, s.speed, s.sensation, S.duration].join();
+  if (key === lastKey && !force) return;
+  lastKey = key;
+  const dt = S.recorder.timestep_ms(), n = Math.round(S.duration * 1000 / dt);
+  const r = S.recorder.record(s.pattern, s.depth / 100, s.stroke / 100, s.speed / 100, s.sensation / 100, n);
+  // The recorder works in fractions of the machine range
+  const rp = r.position, rv = r.velocity, ra = r.acceleration, m = rp.length;
+  const e = {n: m, t: new Float32Array(m), p: new Float32Array(m), v: new Float32Array(m), a: new Float32Array(m), peakV: 0, peakA: 0};
+  for (let i = 0; i < m; i++) {
+    e.t[i] = i * dt; e.p[i] = S.info.minPosition + rp[i] * span(); e.v[i] = rv[i] * span(); e.a[i] = ra[i] * span();
+    e.peakV = Math.max(e.peakV, Math.abs(e.v[i])); e.peakA = Math.max(e.peakA, Math.abs(e.a[i]));
+  }
+  S.expected = e; S.playT = 0;
+  updateStats();
+}
+
+// ---- Units ----
+function fmtPos(p) { return S.units === "rel" ? ((p - S.info.minPosition) / span()).toFixed(3) : `${(p - S.info.minPosition).toFixed(1)} mm`; }
+function fmtRate(x, unit) { return S.units === "rel" ? `${(x / span()).toFixed(3)} /${unit}` : `${x.toFixed(0)} mm/${unit}`; }
+function updateStats() {
+  const e = S.expected; if (!e) return;
+  $("stDur").textContent = `${(e.n ? e.t[e.n - 1] / 1000 : 0).toFixed(3)}s`;
+  $("stVel").textContent = fmtRate(e.peakV, "s");
+  $("stAcc").textContent = fmtRate(e.peakA, "s²");
+  $("stN").textContent = e.n.toLocaleString();
+}
+
+// ---- Controls ----
+const SLIDERS = ["depth", "stroke", "speed", "sensation"];
+function renderControls() {
+  const s = settings(), live = S.mode === "live";
+  const sel = $("pattern");
+  const options = S.info.patterns.map(p => `<option value="${p.idx}">${p.name}</option>`).join("");
+  if (sel.dataset.options !== options) { sel.innerHTML = options; sel.dataset.options = options; }
+  sel.value = s.pattern;
+  const meta = S.info.patterns.find(p => p.idx === s.pattern);
+  $("patternDesc").textContent = meta ? meta.description : "";
+  for (const k of SLIDERS) $(k).value = s[k];
+  $("depthV").textContent = `${s.depth}%`; $("strokeV").textContent = `${s.stroke}%`;
+  $("speedV").textContent = `${s.speed}%`; $("sensationV").textContent = (s.sensation / 100).toFixed(2);
+  $("duration").value = S.duration; $("durationV").textContent = `${S.duration}s`;
+  for (const el of [sel, ...SLIDERS.map($)]) el.disabled = live;
+  $("modeNote").textContent = live
+    ? (S.device ? "Follows the machine. Change settings with your remote." : "Waiting for the machine…")
+    : "Try settings without changing the machine.";
+  $("play").hidden = live; $("liveCard").hidden = !live;
+  $("reset").disabled = live;
+  $("expTitle").textContent = live ? "Expected trajectory for the current machine settings" : "Expected trajectory";
+}
+function setSeg(id, value) { for (const b of $(id).children) b.classList.toggle("on", b.dataset.v === value); }
+$("modeSeg").onclick = e => {
+  const v = e.target.dataset.v; if (!v) return;
+  if (v === "preview" && S.device) S.preview = {...S.device};
+  S.mode = v; S.playing = v === "preview"; S.playT = 0;
+  $("play").textContent = S.playing ? "❚❚ Pause" : "▷ Play";
+  setSeg("modeSeg", v); renderControls(); recompute(true);
+};
+$("unitSeg").onclick = e => { const v = e.target.dataset.v; if (!v) return; S.units = v; setSeg("unitSeg", v); updateStats(); };
+$("pattern").onchange = e => { S.preview.pattern = +e.target.value; renderControls(); recompute(); };
+for (const k of SLIDERS) $(k).oninput = e => { S.preview[k] = +e.target.value; renderControls(); recompute(); };
+$("duration").oninput = e => { S.duration = +e.target.value; renderControls(); recompute(); };
+$("reset").onclick = () => { S.preview = {...DEFAULTS}; S.duration = DEFAULTS.duration; renderControls(); recompute(); };
+$("play").onclick = () => {
+  S.playing = !S.playing;
+  $("play").textContent = S.playing ? "❚❚ Pause" : "▷ Play";
+};
+for (const cb of document.querySelectorAll("[data-s]")) cb.onchange = () => { S.series[cb.dataset.s] = cb.checked; };
+
+// ---- WebSocket ----
+function connect() {
+  const ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.onopen = () => { S.connected = true; $("conn").textContent = "● connected"; $("conn").className = "pill on"; };
+  ws.onclose = () => {
+    S.connected = false; S.offset = null; S.live = [];
+    $("conn").textContent = "● disconnected"; $("conn").className = "pill off";
+    setTimeout(connect, 1000);
+  };
+  ws.onmessage = ev => {
+    const m = JSON.parse(ev.data);
+    if (m.type === "hello") {
+      S.info = m; $("stFw").textContent = `protocol ${m.protocol}`; renderControls(); recompute(true);
+    } else if (m.type === "motion") {
+      const now = performance.now(), dev = m.t / 1000;
+      S.offset = S.offset === null ? now - dev : Math.min(S.offset + 0.001, now - dev);
+      S.live.push({t: dev, p: m.position, v: m.velocity, a: m.acceleration});
+      while (S.live.length && S.live[0].t < dev - (LIVE_WINDOW_S + 1) * 1000) S.live.shift();
+      S.count++;
+    } else if (m.type === "state") {
+      const pct = x => Math.round(x * 100);
+      S.device = {
+        // Keep showing the last pattern while the engine is idle
+        pattern: m.pattern ?? (S.device ? S.device.pattern : 0),
+        depth: pct(m.depth), stroke: pct(m.stroke), speed: pct(m.speed), sensation: pct(m.sensation),
+        engine: m.engine,
+      };
+      if (S.mode === "live") { renderControls(); recompute(); }
+    }
+  };
+}
+
+// ---- Drawing helpers ----
+function fit(c) {
+  const r = c.getBoundingClientRect(), d = devicePixelRatio || 1;
+  if (c.width !== Math.round(r.width * d) || c.height !== Math.round(r.height * d)) {
+    c.width = Math.round(r.width * d); c.height = Math.round(r.height * d);
+  }
+  const ctx = c.getContext("2d"); ctx.setTransform(d, 0, 0, d, 0, 0); ctx.clearRect(0, 0, r.width, r.height);
+  return [ctx, r.width, r.height];
+}
+function interp(t, ts, key, n) {
+  // binary search in typed or object arrays
+  let lo = 0, hi = n - 1;
+  if (t <= ts(0)) return key(0);
+  if (t >= ts(hi)) return key(hi);
+  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (ts(mid) <= t) lo = mid; else hi = mid; }
+  const k = (t - ts(lo)) / (ts(hi) - ts(lo) || 1);
+  return key(lo) + (key(hi) - key(lo)) * k;
+}
+
+/** Chart in the style of the web simulator. pts(i) -> {t (ms), p, v, a} */
+function drawChart(canvas, n, pts, t0, t1, labelOffset, cursor) {
+  const [ctx, w, h] = fit(canvas);
+  const L = 44, R = 10, T = 8, B = 22, pw = w - L - R, ph = h - T - B;
+  const X = t => L + (t - t0) / (t1 - t0) * pw;
+  ctx.font = "11px system-ui"; ctx.fillStyle = css("--dim"); ctx.strokeStyle = css("--grid"); ctx.lineWidth = 1;
+  // Y grid (position)
+  const rel = S.units === "rel", top = rel ? 1 : span(), step = rel ? 0.2 : (span() > 120 ? 40 : 20);
+  ctx.textAlign = "right"; ctx.textBaseline = "middle";
+  for (let y = 0; y <= top + 1e-9; y += step) {
+    const py = T + ph - y / top * ph;
+    ctx.beginPath(); ctx.moveTo(L, py); ctx.lineTo(L + pw, py); ctx.stroke();
+    ctx.fillText(rel ? y.toFixed(1) : y.toFixed(0), L - 6, py);
+  }
+  // X grid
+  const dur = (t1 - t0) / 1000, xs = dur <= 6 ? 1 : dur <= 12 ? 2 : dur <= 30 ? 5 : 10;
+  ctx.textAlign = "center"; ctx.textBaseline = "top";
+  for (let s = Math.ceil((t0 / 1000 - labelOffset) / xs) * xs; s <= (t1 / 1000 - labelOffset) + 1e-9; s += xs) {
+    const px = X((s + labelOffset) * 1000);
+    ctx.beginPath(); ctx.moveTo(px, T); ctx.lineTo(px, T + ph); ctx.stroke();
+    ctx.fillText(`${Math.round(s)}s`, px, T + ph + 5);
+  }
+  ctx.save(); ctx.translate(11, T + ph / 2); ctx.rotate(-Math.PI / 2); ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillText(rel ? "Position" : "Position (mm)", 0, 0); ctx.restore();
+  if (n < 2) return;
+  // Series: position on its own axis, velocity/acceleration scaled to their peak
+  let peakV = 1e-9, peakA = 1e-9;
+  for (let i = 0; i < n; i++) { const q = pts(i); peakV = Math.max(peakV, Math.abs(q.v)); peakA = Math.max(peakA, Math.abs(q.a)); }
+  const Y = {
+    p: q => T + ph - (q.p - S.info.minPosition) / span() * ph,
+    v: q => T + ph / 2 - q.v / peakV * ph / 2,
+    a: q => T + ph / 2 - q.a / peakA * ph / 2,
+  };
+  ctx.save(); ctx.beginPath(); ctx.rect(L, T, pw, ph); ctx.clip();
+  for (const [k, color, lw, alpha] of [["a", "--acc", 1, .8], ["v", "--vel", 1, .9], ["p", "--accent", 2, 1]]) {
+    if (!S.series[k]) continue;
+    ctx.strokeStyle = css(color); ctx.lineWidth = lw; ctx.globalAlpha = alpha; ctx.beginPath();
+    for (let i = 0; i < n; i++) { const q = pts(i), x = X(q.t), y = Y[k](q); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+  if (cursor !== undefined) {
+    ctx.strokeStyle = css("--fg"); ctx.globalAlpha = .35; ctx.setLineDash([4, 4]);
+    ctx.beginPath(); ctx.moveTo(X(cursor), T); ctx.lineTo(X(cursor), T + ph); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/** Side view of the machine. pos in mm (absolute), zone = [from, to] in mm */
+function drawMachine(pos, zone) {
+  const [ctx, w, h] = fit($("machine"));
+  const cy = h * 0.5, bodyW = Math.min(150, w * 0.22), bodyH = 110;
+  const bodyX = w - bodyW - 30, railL = 40, railR = bodyX;
+  const scale = (railR - railL - 50) / span();           // px per mm
+  const tipX = railR - 30 - (pos - S.info.minPosition) * scale;
+  // stroke zone on the travel path
+  if (zone) {
+    const z0 = railR - 30 - (zone[0] - S.info.minPosition) * scale, z1 = railR - 30 - (zone[1] - S.info.minPosition) * scale;
+    ctx.fillStyle = css("--accent-soft"); ctx.fillRect(Math.min(z0, z1), cy - 34, Math.abs(z1 - z0), 68);
+  }
+  // scale ticks
+  ctx.strokeStyle = css("--grid"); ctx.fillStyle = css("--dim"); ctx.font = "11px system-ui"; ctx.textAlign = "center";
+  const rel = S.units === "rel", tick = rel ? span() / 10 : 10;
+  for (let i = 0; i * tick <= span() + 1e-9; i++) {
+    const x = railR - 30 - i * tick * scale;
+    ctx.beginPath(); ctx.moveTo(x, cy + 40); ctx.lineTo(x, cy + (i % 2 ? 44 : 48)); ctx.stroke();
+    if (i % (rel ? 2 : 4) === 0) ctx.fillText(rel ? (i / 10).toFixed(1) : `${i * tick} mm`, x, cy + 60);
+  }
+  // rod (slides through the head)
+  const rodLen = span() * scale + bodyW + 40;
+  const grad = ctx.createLinearGradient(0, cy - 7, 0, cy + 7);
+  grad.addColorStop(0, css("--rail")); grad.addColorStop(.5, css("--rod")); grad.addColorStop(1, css("--rail"));
+  ctx.fillStyle = grad; ctx.fillRect(tipX, cy - 7, rodLen, 14);
+  // tip / mount
+  ctx.fillStyle = css("--rod");
+  ctx.beginPath(); ctx.roundRect(tipX - 22, cy - 24, 24, 48, 6); ctx.fill();
+  ctx.fillStyle = css("--rail");
+  for (let i = 0; i < 5; i++) ctx.fillRect(tipX - 20 + i * 4, cy - 24, 2, 48);
+  // head
+  const bg = ctx.createLinearGradient(bodyX, cy - bodyH / 2, bodyX + bodyW, cy + bodyH / 2);
+  bg.addColorStop(0, css("--body")); bg.addColorStop(1, css("--body2"));
+  ctx.fillStyle = bg;
+  ctx.beginPath(); ctx.roundRect(bodyX, cy - bodyH / 2, bodyW * .55, bodyH, 10); ctx.fill();
+  ctx.beginPath(); ctx.roundRect(bodyX + bodyW * .45, cy - bodyH / 2 - 8, bodyW * .55, bodyH + 16, 26); ctx.fill();
+  ctx.fillStyle = "#ffffff55";
+  for (let i = 0; i < 4; i++) ctx.fillRect(bodyX + bodyW * .62 + i * 9, cy - 20, 4, 40);
+  // tip marker + value
+  ctx.fillStyle = css("--fg"); ctx.textAlign = "center"; ctx.font = "600 12px system-ui";
+  ctx.fillText(fmtPos(pos), tipX - 10, cy - 34);
+}
+
+// Same as pattern-engine (pattern.rs): the shallowest point is depth − stroke,
+// with the stroke limited to the depth
+function zoneOf(s) {
+  if (!s) return null;
+  const depth = s.depth / 100, stroke = Math.min(s.stroke / 100, depth);
+  return [S.info.minPosition + (depth - stroke) * span(), S.info.minPosition + depth * span()];
+}
+
+// ---- Main loop ----
+function frame() {
+  requestAnimationFrame(frame);
+  const now = performance.now(), dt = now - S.lastFrame;
+  S.lastFrame = now;
+  if (now - S.rateT > 1000) { $("stRate").textContent = S.count; S.count = 0; S.rateT = now; }
+  const e = S.expected;
+  let pos = S.info.minPosition, cursor;
+
+  if (S.mode === "live") {
+    const L = S.live, n = L.length;
+    const devNow = S.offset === null ? null : now - S.offset - DELAY_MS;
+    if (devNow !== null && n) {
+      pos = interp(devNow, i => L[i].t, i => L[i].p, n);
+      const vel = interp(devNow, i => L[i].t, i => L[i].v, n);
+      $("readout").textContent = `${fmtPos(pos)} · ${fmtRate(vel, "s")}`;
+      // only draw samples up to the playback time
+      let m = n; while (m > 0 && L[m - 1].t > devNow) m--;
+      drawChart($("liveChart"), m, i => L[i], devNow - LIVE_WINDOW_S * 1000, devNow, devNow / 1000);
+    } else {
+      $("readout").textContent = "";
+      drawChart($("liveChart"), 0, null, 0, LIVE_WINDOW_S * 1000, LIVE_WINDOW_S);
+    }
+    const ENGINE = {playing: "● Playing", paused: "❚❚ Paused", ready: "Ready", homing: "Homing…", idle: "Idle"};
+    $("machineState").textContent = !S.connected ? "Not connected" : S.device ? (ENGINE[S.device.engine] || S.device.engine) : "";
+  } else if (e && e.n) {
+    const total = e.t[e.n - 1];
+    if (S.playing) S.playT = (S.playT + dt) % total;
+    const t = S.playT;
+    pos = interp(t, i => e.t[i], i => e.p[i], e.n);
+    cursor = t;
+    $("readout").textContent = `${fmtPos(pos)} · ${(t / 1000).toFixed(2)}s`;
+    $("machineState").textContent = "Preview – the machine is not affected";
+  }
+  drawMachine(pos, zoneOf(settings()));
+  if (e) drawChart($("expChart"), e.n, i => ({t: e.t[i], p: e.p[i], v: e.v[i], a: e.a[i]}), 0, e.n ? e.t[e.n - 1] : 1, 0, cursor);
+}
+
+renderControls();
+loadSim();
+connect();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
