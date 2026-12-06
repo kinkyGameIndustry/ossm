@@ -1,0 +1,102 @@
+//! The JSON messages sent to clients.
+
+use alloc::string::String;
+use core::fmt::Write;
+
+use ossm::{MotionPhase, MotionSample};
+use pattern_engine::{EnginePhase, PatternState, pattern_list};
+
+use crate::MachineInfo;
+
+/// Version of the message format. Incremented on breaking changes.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+pub fn hello(info: &MachineInfo) -> String {
+    let mut out = String::with_capacity(4096);
+    let _ = write!(
+        out,
+        r#"{{"type":"hello","protocol":{},"rateHz":{:.0},"minPosition":{:.1},"maxPosition":{:.1},"maxVelocity":{:.1},"maxAcceleration":{:.1},"patterns":["#,
+        PROTOCOL_VERSION,
+        1.0 / info.update_interval_secs,
+        info.min_position_mm,
+        info.max_position_mm,
+        info.max_velocity_mm_s,
+        info.max_acceleration_mm_s2,
+    );
+    for (idx, pattern) in pattern_list().iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        let _ = write!(out, r#"{{"idx":{},"name":"#, idx);
+        push_json_string(&mut out, pattern.name);
+        out.push_str(r#","description":"#);
+        push_json_string(&mut out, pattern.description);
+        out.push('}');
+    }
+    out.push_str("]}");
+    out
+}
+
+pub fn motion(sample: &MotionSample, out: &mut heapless::String<256>) {
+    out.clear();
+    let _ = write!(
+        out,
+        r#"{{"type":"motion","t":{},"phase":"{}","position":{:.2},"velocity":{:.1},"acceleration":{:.0},"target":{:.2}}}"#,
+        sample.timestamp_us,
+        motion_phase(sample.phase),
+        sample.position_mm,
+        sample.velocity_mm_s,
+        sample.acceleration_mm_s2,
+        sample.target_mm,
+    );
+}
+
+pub fn state(phase: EnginePhase, state: &PatternState, out: &mut heapless::String<256>) {
+    out.clear();
+    let (engine, pattern) = match phase {
+        EnginePhase::Idle => ("idle", None),
+        EnginePhase::Homing => ("homing", None),
+        EnginePhase::Ready => ("ready", None),
+        EnginePhase::Playing(idx) => ("playing", Some(idx)),
+        EnginePhase::Paused(idx) => ("paused", Some(idx)),
+    };
+    let _ = write!(out, r#"{{"type":"state","engine":"{}","pattern":"#, engine);
+    let _ = match pattern {
+        Some(idx) => write!(out, "{}", idx),
+        None => write!(out, "null"),
+    };
+    let _ = write!(
+        out,
+        r#","depth":{:.3},"stroke":{:.3},"speed":{:.3},"sensation":{:.3}}}"#,
+        state.depth, state.stroke, state.speed, state.sensation,
+    );
+}
+
+fn motion_phase(phase: MotionPhase) -> &'static str {
+    match phase {
+        MotionPhase::Disabled => "disabled",
+        MotionPhase::Enabled => "enabled",
+        MotionPhase::Ready => "ready",
+        MotionPhase::Moving => "moving",
+        MotionPhase::Stopping => "stopping",
+        MotionPhase::Paused => "paused",
+    }
+}
+
+fn push_json_string(out: &mut String, value: &str) {
+    out.push('"');
+    for c in value.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}

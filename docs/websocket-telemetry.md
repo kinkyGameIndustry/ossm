@@ -1,0 +1,179 @@
+# WebSocket Telemetry
+
+With the optional `websocket` feature the OSSM joins your WiFi network and streams its motion in
+real time, so apps (web, mobile, desktop, VR, ...) can show a visualisation that matches what the
+machine is doing. It also serves a live viewer in the style of the
+[web simulator](https://web-tools.ossm.rs/simulator).
+
+The stream is **read-only**: the machine can not be controlled through it. Control still happens
+through the BLE or M5 remotes.
+
+Supported on the ESP32-S3 firmware (`ossm-alt`, `waveshare`, `seeed-xiao`).
+
+## Building
+
+Put your WiFi credentials in a `.env` file in the repository root (it is git-ignored and `just`
+loads it):
+
+```sh
+OSSM_WIFI_SSID=MyNetwork
+OSSM_WIFI_PASSWORD=secret   # empty for an open network
+```
+
+When `OSSM_WIFI_SSID` is set, `just build` and `just flash` include the telemetry server:
+
+```sh
+just flash ossm-alt
+# ossm-flash: OSSM_WIFI_SSID is set, building with WebSocket telemetry
+```
+
+After boot the log shows where to connect:
+
+```
+Telemetry viewer: http://192.168.1.42:80/
+Telemetry stream: ws://192.168.1.42:80/ws
+```
+
+The device sends the DHCP hostname `ossm`, so depending on your router it may also be reachable as
+`ossm`, `ossm.lan`, `ossm.local` or `ossm.fritz.box`.
+
+### Notes
+
+- **M5 remote (ESP-NOW):** once connected to WiFi the radio uses the channel of your access point.
+  The M5 remote must be on the same channel to keep working. The BLE remote is not affected.
+- Up to 3 clients at the same time (`MAX_CLIENTS` in `ossm/crates/web-telemetry`).
+- There is no authentication. Anyone on the same network can see the telemetry.
+
+## Live Viewer
+
+Open `http://<ip>/`:
+
+- **Live** follows the machine: a drawing of the machine, a chart of the last 10 seconds, the
+  pattern and settings chosen with the remote, and the *expected trajectory* for those settings.
+- **Preview** lets you pick a pattern and settings to see their expected trajectory and play it
+  back. This does **not** change the machine.
+
+The expected trajectory is calculated in the browser by the pattern engine compiled to WebAssembly
+(`bindings/trajectory-recorder`, the same code as the web simulator's chart). It is embedded in the
+firmware from `ossm/crates/web-telemetry/assets/`. After changing patterns, refresh it with:
+
+```sh
+just build-web-telemetry
+```
+
+## Developing Without The Machine
+
+```sh
+just telemetry-mock        # http://localhost:8080/ and ws://localhost:8080/ws
+```
+
+`scripts/telemetry-mock.py` serves the viewer and emulates the stream with a simulated stroke,
+using only the Python standard library. Alternatively flash a build with the simulated motor:
+`just flash ossm-alt sim`.
+
+## Protocol
+
+Connect to `ws://<ip>/ws`. All messages are JSON text frames sent by the device. Messages sent by
+the client are ignored (reserved for future use).
+
+### `hello`
+
+Sent once, right after connecting.
+
+```json
+{
+  "type": "hello",
+  "protocol": 1,
+  "rateHz": 100,
+  "minPosition": 10.0,
+  "maxPosition": 190.0,
+  "maxVelocity": 600.0,
+  "maxAcceleration": 30000.0,
+  "patterns": [{ "idx": 0, "name": "Simple Stroke", "description": "Simple in and out. Sensation does nothing." }]
+}
+```
+
+| Field             | Description                                                   |
+|-------------------|---------------------------------------------------------------|
+| `protocol`        | Message format version, incremented on breaking changes       |
+| `rateHz`          | How many `motion` messages are sent per second                |
+| `minPosition`     | Lowest position in mm from home (fully retracted)             |
+| `maxPosition`     | Highest position in mm from home (fully extended)             |
+| `maxVelocity`     | mm/s                                                          |
+| `maxAcceleration` | mm/s²                                                         |
+| `patterns`        | All patterns. `idx` matches `pattern` in the `state` message  |
+
+### `motion`
+
+Sent on every motion controller update (100 times per second): the position that was commanded to
+the motor in that update. The motor follows it closely.
+
+```json
+{"type":"motion","t":12345678,"phase":"moving","position":95.12,"velocity":-312.4,"acceleration":1234,"target":150.00}
+```
+
+| Field          | Unit  | Description                                                                       |
+|----------------|-------|-----------------------------------------------------------------------------------|
+| `t`            | µs    | Controller time: monotonic, starts at 0 when the motion controller starts         |
+| `phase`        |       | `disabled`, `enabled`, `ready`, `moving`, `stopping` or `paused`                  |
+| `position`     | mm    | Commanded position, between `minPosition` and `maxPosition` once homed            |
+| `velocity`     | mm/s  | Positive = extending. 0 when not moving                                           |
+| `acceleration` | mm/s² | 0 when not moving                                                                 |
+| `target`       | mm    | Where the current move is heading                                                 |
+
+Relative position (0..1, like the web simulator): `(position - minPosition) / (maxPosition - minPosition)`.
+
+### `state`
+
+The pattern engine. Sent when it changes, and at least once per second.
+
+```json
+{"type":"state","engine":"playing","pattern":0,"depth":0.750,"stroke":0.500,"speed":0.750,"sensation":0.000}
+```
+
+| Field       | Description                                                             |
+|-------------|-------------------------------------------------------------------------|
+| `engine`    | `idle`, `homing`, `ready`, `playing` or `paused`                        |
+| `pattern`   | Index into `patterns`, `null` when no pattern is selected               |
+| `depth`     | 0..1 of the machine range                                               |
+| `stroke`    | 0..1 of the machine range, limited to `depth`. Shallowest = depth − stroke |
+| `speed`     | 0..1 of `maxVelocity`                                                   |
+| `sensation` | -1..1, meaning depends on the pattern                                   |
+
+## Smooth Rendering
+
+WiFi delivers messages in bursts. For smooth animation buffer the samples and render slightly in
+the past using the timestamps `t`, instead of drawing each message when it arrives:
+
+```js
+const DELAY_MS = 80;   // playback delay
+let offset = null;     // local clock - device clock
+const samples = [];
+
+ws.onmessage = (ev) => {
+  const m = JSON.parse(ev.data);
+  if (m.type !== "motion") return;
+  const now = performance.now(), dev = m.t / 1000;
+  // the smallest observed difference is the least delayed message
+  offset = offset === null ? now - dev : Math.min(offset + 0.001, now - dev);
+  samples.push({ t: dev, position: m.position });
+};
+
+function frame() {
+  const t = performance.now() - offset - DELAY_MS;  // device time to show
+  // interpolate between the two samples around t and draw
+  requestAnimationFrame(frame);
+}
+```
+
+The viewer (`ossm/crates/web-telemetry/assets/index.html`) is a complete example, including the
+expected trajectory with `trajectory_recorder.js`:
+
+```js
+import init, { TrajectoryRecorder } from "http://<ip>/trajectory_recorder.js";
+await init();
+const recorder = new TrajectoryRecorder();
+// pattern, depth, stroke, speed, sensation (as in `state`), samples (10 ms each)
+const r = recorder.record(0, 0.75, 0.5, 0.75, 0.0, 2000);
+// r.position, r.velocity, r.acceleration: Float32Arrays in fractions of the machine range
+```

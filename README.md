@@ -104,6 +104,7 @@ While every precaution has been taken to make this software as safe as possible,
 - Motion state machine with safe transitions (Disabled → Enabled → Ready → Moving)
 - Trait-based hardware abstraction for motors and boards
 - Optional motor telemetry (position, speed, current, voltage, temperature)
+- Optional real-time WebSocket telemetry over WiFi with a live viewer, for building visualisation apps ([docs](docs/websocket-telemetry.md))
 - Fully async, lock-free architecture built on Embassy channels and signals
 - no_std compatible - runs on bare-metal embedded targets like ESP32 and ESP32-S3
 

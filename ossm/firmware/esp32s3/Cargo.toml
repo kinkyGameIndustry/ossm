@@ -17,6 +17,10 @@ motor-rs485 = ["ossm-esp/motor-rs485"]
 # visible - the sim layer drops the fields inside `build` so bin-file call
 # sites don't change between real and sim builds.
 motor-sim = ["ossm-esp/motor-sim", "motor-rs485"]
+# Join a WiFi network and serve real-time telemetry plus a live viewer over
+# HTTP/WebSocket. Needs OSSM_WIFI_SSID and OSSM_WIFI_PASSWORD at build time.
+# See docs/websocket-telemetry.md.
+websocket = ["dep:web-telemetry", "dep:embassy-net", "esp-radio/coex"]
 
 [[bin]]
 name = "ossm-alt"
@@ -41,6 +45,15 @@ ossm-m5-remote = { path = "../../crates/ossm-m5-remote", features = [
     "esp32s3",
 ] }
 ble-remote = { path = "../../crates/ble-remote", features = ["esp32s3"] }
+web-telemetry = { path = "../../crates/web-telemetry", optional = true }
+embassy-net = { version = "0.7.1", optional = true, features = [
+    "dhcpv4",
+    "dhcpv4-hostname",
+    "medium-ethernet",
+    "proto-ipv4",
+    "tcp",
+    "log",
+] }
 
 esp-hal = { version = "~1.0", features = ["log-04", "esp32s3", "unstable"] }
 

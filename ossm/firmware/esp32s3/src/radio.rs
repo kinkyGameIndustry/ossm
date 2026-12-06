@@ -5,7 +5,7 @@ use esp_hal::peripherals::{BT, WIFI};
 use esp_radio::ble::controller::BleConnector;
 use esp_radio::esp_now::{EspNowManager, EspNowSender};
 use log::info;
-use ossm::motion::MotionLimits;
+use ossm::motion::{MotionLimits, MotionObserver};
 use ossm_m5_remote::RemoteConfig;
 use pattern_engine::PatternSender;
 
@@ -17,6 +17,8 @@ pub fn start(
     bt: BT<'static>,
     patterns: &'static PatternSender,
     limits: &MotionLimits,
+    motion: Option<MotionObserver>,
+    update_interval_secs: f64,
 ) {
     let radio = &*mk_static!(
         esp_radio::Controller<'static>,
@@ -28,10 +30,34 @@ pub fn start(
 
     let wifi_controller = mk_static!(esp_radio::wifi::WifiController<'static>, wifi_controller);
 
+    #[cfg(not(feature = "websocket"))]
     wifi_controller
         .set_mode(esp_radio::wifi::WifiMode::Sta)
         .unwrap();
+
+    // Station mode with the network credentials. ESP-NOW keeps working, but
+    // on the channel of the WiFi network.
+    #[cfg(feature = "websocket")]
+    wifi_controller
+        .set_config(&crate::network::client_config())
+        .expect("Invalid WiFi configuration");
+
     wifi_controller.start().unwrap();
+
+    #[cfg(feature = "websocket")]
+    match motion {
+        Some(motion) => crate::network::start(
+            spawner,
+            wifi_controller,
+            interfaces.sta,
+            motion,
+            patterns,
+            web_telemetry::MachineInfo::new(limits, update_interval_secs),
+        ),
+        None => log::error!("No motion observer, web telemetry not started"),
+    }
+    #[cfg(not(feature = "websocket"))]
+    let _ = (motion, update_interval_secs);
 
     let esp_now = interfaces.esp_now;
     info!("ESP-NOW version {}", esp_now.version().unwrap());
