@@ -79,6 +79,10 @@ If the machine can not join the home WiFi within 30 seconds (e.g. the router is 
 directly on channel 1 until its next start and reports `home:unavailable`; the stored mode stays
 home WiFi. Trying longer would keep the radio hopping between channels, which interrupts ESP-NOW.
 Once connected it keeps reconnecting, e.g. while the router restarts.
+
+On the OSSM Alt Edition the RGB status LED shows these states as short cyan blips over the
+machine's color (connecting, unavailable) and a white blip while remotes may change the WiFi;
+see [Status LED colors](../README.md#status-led-colors).
 Storing pauses the motion controller for a few tens of milliseconds, which is why it never
 happens while the machine moves.
 
@@ -378,6 +382,8 @@ pattern and settings change the machine.
 - Every wrong code waits 1 second; after 3 wrong codes the connection is closed.
 - Settings are limited to their ranges by the pattern engine, and the motion controller enforces
   the machine's motion limits, as for every remote.
+- On boards with an RGB status LED (OSSM Alt Edition), the LED **breathes** in the machine's color
+  while a client is in control, so you can see at the machine that an app can move it.
 
 ### Messages From The Client
 

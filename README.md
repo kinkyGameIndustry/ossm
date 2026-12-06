@@ -219,6 +219,22 @@ Blinking red (green on WaveShare) LED repeats a group of blinks separated by a l
 | 2 | The motor was configured for this firmware. Power cycle the motor and the board. |
 | 3 | The board could not set up its hardware. Check that the firmware matches the board, then restart. |
 
+🆕 With WiFi (the `websocket` feature), the RGB LED also shows the network. The machine's color
+always stays the main color: the WiFi and setup hints are short blips that only appear while the
+machine stands still (blue, green when ready, yellow), never while it homes, stops or moves, and
+never in red. Without WiFi in the build, the LED behaves exactly as above.
+
+| Pattern | Meaning |
+| --- | --- |
+| One cyan blip every second | Joining the home WiFi. |
+| Steady cyan for one second | Just joined the home WiFi; after that only the machine's color shows. |
+| Two cyan blips every three seconds | The home WiFi could not be joined within 30 seconds: working directly until the next start. |
+| One white blip every two seconds | A remote may send WiFi settings now (the first 2 minutes after switching on, while the machine stands still). WiFi blips take precedence. |
+| Slowly breathing (dimming and brightening) | An app or the viewer is in control and can move the machine. Shown in every state, in the state's own color. |
+
+Too bright? Build with `OSSM_LED_BRIGHTNESS` set from 1 to 255 (default 255), e.g. in `.env`:
+`OSSM_LED_BRIGHTNESS=40`. It dims every color, including fault red.
+
 On boards with a single-color user LED, such as the Seeed XIAO ESP32S3, the LED stays off during normal operation. It blinks the same codes, and stays on steadily after an error.
 
 ## Safety and disclaimers
