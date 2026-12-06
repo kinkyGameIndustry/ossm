@@ -1,5 +1,5 @@
 use crate::MotionChannels;
-use crate::state::{MotionPhase, MotionState};
+use crate::state::{MotionPhase, MotionSampleSubscriber, MotionState};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::pubsub::{self, Subscriber};
 
@@ -12,7 +12,8 @@ use embassy_sync::pubsub::{self, Subscriber};
 /// phase transitions, but cannot move the motor or service motion
 /// commands.
 ///
-/// Not [`Clone`] and not publicly constructible.
+/// Not publicly constructible. [`Clone`], since it can only read.
+#[derive(Clone)]
 pub struct MotionObserver {
     channels: &'static MotionChannels,
 }
@@ -36,5 +37,13 @@ impl MotionObserver {
     ) -> Result<Subscriber<'static, CriticalSectionRawMutex, MotionPhase, 1, 8, 0>, pubsub::Error>
     {
         self.channels.motion_state.phase_subscriber()
+    }
+
+    /// Subscribe to the [`MotionSample`](crate::MotionSample) published on
+    /// every motion controller update, e.g. for real-time telemetry.
+    ///
+    /// Returns `Err` if all subscriber slots are in use.
+    pub fn subscribe_samples(&self) -> Result<MotionSampleSubscriber, pubsub::Error> {
+        self.channels.motion_state.sample_subscriber()
     }
 }

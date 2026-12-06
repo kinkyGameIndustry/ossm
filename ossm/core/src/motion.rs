@@ -67,6 +67,11 @@ pub struct MotionController<'a, B: Board> {
     ruckig: Ruckig<1, ThrowErrorHandler>,
     input: InputParameter<1>,
     output: OutputParameter<1>,
+    /// Number of `update` calls, for sample timestamps.
+    updates: u64,
+    update_interval_us: u64,
+    /// The position last sent to the board (mm).
+    commanded_mm: f64,
 }
 
 impl<'a, B: Board> MotionController<'a, B> {
@@ -88,6 +93,7 @@ impl<'a, B: Board> MotionController<'a, B> {
         input.max_jerk[0] = limits.max_jerk_mm_s3;
         input.synchronization = Synchronization::None;
         input.duration_discretization = DurationDiscretization::Discrete;
+        let commanded_mm = limits.min_position_mm;
 
         Self {
             board,
@@ -98,6 +104,9 @@ impl<'a, B: Board> MotionController<'a, B> {
             ruckig: Ruckig::<1, ThrowErrorHandler>::new(None, update_interval_secs),
             input,
             output: OutputParameter::new(None),
+            updates: 0,
+            update_interval_us: (update_interval_secs * 1_000_000.0) as u64,
+            commanded_mm,
         }
     }
 
@@ -122,6 +131,9 @@ impl<'a, B: Board> MotionController<'a, B> {
         if let Ok(cmd) = self.channels.move_cmd.try_receive() {
             self.process_move_command(cmd).await;
         }
+
+        self.publish_sample();
+        self.updates += 1;
 
         Ok(())
     }
@@ -269,6 +281,7 @@ impl<'a, B: Board> MotionController<'a, B> {
             self.enter_fault();
             return Err(e);
         }
+        self.commanded_mm = mm;
         self.output.pass_to_input(&mut self.input);
         self.publish_state();
 
@@ -502,6 +515,35 @@ impl<'a, B: Board> MotionController<'a, B> {
                 velocity: self.velocity_to_fraction(velocity_mm_s.abs()),
                 acceleration: self.acceleration_to_fraction(acceleration_mm_s2.abs()),
                 torque: torque as f32,
+            });
+    }
+
+    fn publish_sample(&self) {
+        let moving = matches!(
+            self.state,
+            MotionState::Moving | MotionState::PostHome | MotionState::Stopping(_)
+        );
+        let (velocity_mm_s, acceleration_mm_s2) = if moving {
+            (self.output.new_velocity[0], self.output.new_acceleration[0])
+        } else {
+            (0.0, 0.0)
+        };
+        let target_mm = match self.state {
+            MotionState::Moving | MotionState::PostHome | MotionState::Stopping(_) => {
+                self.input.target_position[0]
+            }
+            _ => self.commanded_mm,
+        };
+
+        self.channels
+            .motion_state
+            .publish_sample(crate::state::MotionSample {
+                timestamp_us: self.updates * self.update_interval_us,
+                phase: self.phase(),
+                position_mm: self.commanded_mm,
+                velocity_mm_s,
+                acceleration_mm_s2,
+                target_mm,
             });
     }
 

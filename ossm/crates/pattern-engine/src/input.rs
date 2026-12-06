@@ -7,8 +7,8 @@ use embassy_sync::watch::Watch;
 pub struct PatternState {
     /// Maximum depth as a fraction of the machine range (0.0–1.0).
     pub depth: f64,
-    /// Stroke as a fraction of depth (0.0–1.0).
-    /// Shallowest point = `depth * (1.0 - stroke)`.
+    /// Stroke length as a fraction of the machine range (0.0–1.0), limited
+    /// to `depth`. Shallowest point = `depth - stroke` (see `pattern.rs`).
     pub stroke: f64,
     /// Speed as a fraction of max velocity (0.0–1.0).
     pub speed: f64,
