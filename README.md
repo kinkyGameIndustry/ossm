@@ -27,6 +27,15 @@ While the original OSSM firmware does the job, rebuilding in Rust gives us a str
 
 Together, these make the project easier to understand, safer to modify, and more welcoming to contributions from everyone - whether you're writing a new pattern, adding a motor driver, or building a web-based remote.
 
+## Live viewer and WiFi telemetry
+
+Optionally the machine joins your WiFi and streams its motion in real time, with a live viewer in
+the style of the web simulator and a WebSocket stream for your own apps. The
+[M5 remote](https://github.com/kinkyGameIndustry/OSSM-M5-Remote/tree/home-wifi-channel) can switch
+it between direct and home WiFi. See [WebSocket telemetry](docs/websocket-telemetry.md).
+
+![Live viewer](docs/images/websocket-telemetry/1-live.png)
+
 ## Supported hardware
 
 Boards:
