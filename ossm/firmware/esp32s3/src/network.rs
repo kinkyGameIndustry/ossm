@@ -130,7 +130,13 @@ pub fn start(
     spawner.must_spawn(status_task(stack));
     spawner.must_spawn(provisioning_window_task(motion.clone()));
 
-    web_telemetry::start(spawner, stack, motion, patterns, info, HOSTNAME);
+    // New at every start; paired remotes read it over BLE (e.g. as a QR code)
+    let code = control_code(&rng);
+    if let Ok(text) = core::str::from_utf8(&code) {
+        provisioning::set_control_code(text);
+    }
+
+    web_telemetry::start(spawner, stack, motion, patterns, info, HOSTNAME, Some(code));
 }
 
 /// Applies the WiFi mode, keeps the WiFi connected and switches modes when a
@@ -310,4 +316,22 @@ async fn status_task(stack: Stack<'static>) {
 #[embassy_executor::task]
 async fn net_task(mut runner: Runner<'static, WifiDevice<'static>>) {
     runner.run().await
+}
+
+/// A random 6 digit code that unlocks control over the WebSocket.
+fn control_code(rng: &Rng) -> web_telemetry::ControlCode {
+    // Rejection sampling, so every code is equally likely
+    let value = loop {
+        let value = rng.random();
+        if value < u32::MAX - u32::MAX % 1_000_000 {
+            break value % 1_000_000;
+        }
+    };
+    let mut code = [b'0'; 6];
+    let mut rest = value;
+    for digit in code.iter_mut().rev() {
+        *digit = b'0' + (rest % 10) as u8;
+        rest /= 10;
+    }
+    code
 }

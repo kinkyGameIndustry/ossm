@@ -11,17 +11,18 @@ use crate::MachineInfo;
 /// Version of the message format. Incremented on breaking changes.
 pub const PROTOCOL_VERSION: u32 = 1;
 
-pub fn hello(info: &MachineInfo) -> String {
+pub fn hello(info: &MachineInfo, control: bool) -> String {
     let mut out = String::with_capacity(4096);
     let _ = write!(
         out,
-        r#"{{"type":"hello","protocol":{},"rateHz":{:.0},"minPosition":{:.1},"maxPosition":{:.1},"maxVelocity":{:.1},"maxAcceleration":{:.1},"patterns":["#,
+        r#"{{"type":"hello","protocol":{},"rateHz":{:.0},"minPosition":{:.1},"maxPosition":{:.1},"maxVelocity":{:.1},"maxAcceleration":{:.1},"control":{},"patterns":["#,
         PROTOCOL_VERSION,
         1.0 / info.update_interval_secs,
         info.min_position_mm,
         info.max_position_mm,
         info.max_velocity_mm_s,
         info.max_acceleration_mm_s2,
+        control,
     );
     for (idx, pattern) in pattern_list().iter().enumerate() {
         if idx > 0 {

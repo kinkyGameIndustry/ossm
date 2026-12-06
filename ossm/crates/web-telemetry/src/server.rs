@@ -1,22 +1,28 @@
 //! Minimal HTTP/1.1 + WebSocket (RFC 6455) server.
 
+use core::cell::Cell;
 use core::fmt::Write as _;
 
 use base64::Engine as _;
-use embassy_futures::select::{Either, Either3, select, select3};
+use embassy_futures::select::{Either, Either4, select, select4};
 use embassy_net::{
     Stack,
     tcp::{self, TcpReader, TcpSocket, TcpWriter},
 };
-use embassy_sync::{blocking_mutex::raw::NoopRawMutex, pubsub::WaitResult, signal::Signal};
-use embassy_time::{Duration, Ticker, Timer};
+use embassy_sync::{
+    blocking_mutex::raw::NoopRawMutex, channel::Channel, pubsub::WaitResult, signal::Signal,
+};
+use embassy_time::{Duration, Instant, Ticker, Timer};
 use heapless::{String, Vec};
 use log::{debug, info, warn};
 use ossm::{MotionObserver, MotionSampleSubscriber};
-use pattern_engine::{EnginePhase, PatternSender, PatternState};
+use pattern_engine::{
+    EnginePhase, PatternEvent, PatternSender, PatternState, PatternUpdate, pattern_list,
+};
 use sha1::{Digest, Sha1};
 
-use crate::{HTTP_PORT, MAX_CLIENTS, MachineInfo, json};
+use crate::control::{self, Command};
+use crate::{ControlCode, HTTP_PORT, MAX_CLIENTS, MachineInfo, json};
 
 struct Asset {
     path: &'static str,
@@ -72,7 +78,23 @@ const OPCODE_PONG: u8 = 0xA;
 /// Max payload of a control frame (RFC 6455 5.5)
 const MAX_CONTROL_PAYLOAD: usize = 125;
 
+/// Longest text message from a client that is read
+const MAX_TEXT_PAYLOAD: usize = 256;
+
 type PongSignal = Signal<NoopRawMutex, Vec<u8, MAX_CONTROL_PAYLOAD>>;
+type Reply = String<96>;
+/// Replies to client messages, sent by the writer
+type Replies = Channel<NoopRawMutex, Reply, 4>;
+
+/// One WebSocket connection, shared by its reader and writer
+struct Session {
+    id: usize,
+    code: Option<ControlCode>,
+    failures: Cell<u8>,
+    /// Whether this connection controls the machine
+    controlling: Cell<bool>,
+    last_message: Cell<Instant>,
+}
 
 #[derive(Debug)]
 #[allow(dead_code, reason = "The fields are only read through Debug when logging")]
@@ -113,6 +135,7 @@ pub async fn connection_task(
     motion: MotionObserver,
     patterns: &'static PatternSender,
     info: MachineInfo,
+    code: Option<ControlCode>,
 ) {
     let mut rx_buffer = [0u8; RX_BUFFER_SIZE];
     let mut tx_buffer = [0u8; TX_BUFFER_SIZE];
@@ -134,7 +157,7 @@ pub async fn connection_task(
         let remote = socket.remote_endpoint();
         debug!("[web {}] connection from {:?}", id, remote);
 
-        match handle_connection(&mut socket, &motion, patterns, &info).await {
+        match handle_connection(&mut socket, &motion, patterns, &info, id, code).await {
             Ok(()) | Err(ServerError::Closed) => {}
             Err(err) => info!("[web {}] connection {:?} ended: {:?}", id, remote, err),
         }
@@ -151,6 +174,8 @@ async fn handle_connection(
     motion: &MotionObserver,
     patterns: &PatternSender,
     info: &MachineInfo,
+    id: usize,
+    code: Option<ControlCode>,
 ) -> Result<(), ServerError> {
     let mut buf = [0u8; RX_BUFFER_SIZE];
     let mut len = 0;
@@ -222,7 +247,14 @@ async fn handle_connection(
         write_all_socket(socket, response.as_bytes()).await?;
 
         info!("Telemetry client connected ({:?})", socket.remote_endpoint());
-        let result = run_websocket(socket, samples, patterns, info).await;
+        let session = Session {
+            id,
+            code,
+            failures: Cell::new(0),
+            controlling: Cell::new(false),
+            last_message: Cell::new(Instant::now()),
+        };
+        let result = run_websocket(socket, samples, patterns, info, &session).await;
         info!("Telemetry client disconnected ({:?})", socket.remote_endpoint());
         return result;
     }
@@ -275,18 +307,29 @@ async fn run_websocket(
     mut samples: MotionSampleSubscriber,
     patterns: &PatternSender,
     info: &MachineInfo,
+    session: &Session,
 ) -> Result<(), ServerError> {
     let pong = PongSignal::new();
+    let replies = Replies::new();
 
     let (mut reader, mut writer) = socket.split();
 
-    send_frame(&mut writer, OPCODE_TEXT, json::hello(info).as_bytes()).await?;
+    let hello = json::hello(info, session.code.is_some());
+    send_frame(&mut writer, OPCODE_TEXT, hello.as_bytes()).await?;
 
     let result = select(
-        read_loop(&mut reader, &pong),
-        write_loop(&mut writer, &mut samples, patterns, &pong),
+        read_loop(&mut reader, &pong, session, patterns, &replies),
+        write_loop(&mut writer, &mut samples, patterns, &pong, session, &replies),
     )
     .await;
+
+    // A controlling client that disconnects stops the machine
+    if session.controlling.get() {
+        warn!("Controlling client disconnected, stopping");
+        patterns.send(PatternEvent::Stop);
+        control::release(session.id);
+        session.controlling.set(false);
+    }
 
     match result {
         // The client sent a close frame: reply with a close frame (RFC 6455 5.5.1)
@@ -300,13 +343,18 @@ async fn run_websocket(
 }
 
 /// Reads client frames. Returns Ok when the client sends a close frame.
-///
-/// Text and binary messages from the client are ignored (reserved for future use).
-async fn read_loop(reader: &mut TcpReader<'_>, pong: &PongSignal) -> Result<(), ServerError> {
+async fn read_loop(
+    reader: &mut TcpReader<'_>,
+    pong: &PongSignal,
+    session: &Session,
+    patterns: &PatternSender,
+    replies: &Replies,
+) -> Result<(), ServerError> {
     loop {
         let mut header = [0u8; 2];
         read_exact(reader, &mut header).await?;
 
+        let fin = header[0] & 0x80 != 0;
         let opcode = header[0] & 0x0F;
         let masked = header[1] & 0x80 != 0;
         let mut payload_len = (header[1] & 0x7F) as u64;
@@ -332,25 +380,31 @@ async fn read_loop(reader: &mut TcpReader<'_>, pong: &PongSignal) -> Result<(), 
         let mut mask = [0u8; 4];
         read_exact(reader, &mut mask).await?;
 
-        // Read (and unmask) the payload in chunks. Only control frame payloads are kept.
-        let mut kept: Vec<u8, MAX_CONTROL_PAYLOAD> = Vec::new();
+        // Read (and unmask) the payload in chunks. Longer messages are skipped.
+        let keep = payload_len <= MAX_TEXT_PAYLOAD as u64;
+        let mut kept: Vec<u8, MAX_TEXT_PAYLOAD> = Vec::new();
         let mut remaining = payload_len;
         let mut index = 0usize;
         let mut chunk = [0u8; 64];
         while remaining > 0 {
             let n = remaining.min(chunk.len() as u64) as usize;
             read_exact(reader, &mut chunk[..n]).await?;
-            for byte in &chunk[..n] {
-                let _ = kept.push(byte ^ mask[index % 4]);
-                index += 1;
+            if keep {
+                for byte in &chunk[..n] {
+                    let _ = kept.push(byte ^ mask[index % 4]);
+                    index += 1;
+                }
             }
             remaining -= n as u64;
         }
 
         match opcode {
             OPCODE_CLOSE => return Ok(()),
-            OPCODE_PING => pong.signal(kept),
-            OPCODE_PONG => {}
+            OPCODE_PING => pong.signal(Vec::from_slice(&kept).unwrap_or_default()),
+            OPCODE_PONG => session.last_message.set(Instant::now()),
+            OPCODE_TEXT if fin && keep => {
+                handle_message(&kept, session, patterns, replies).await?;
+            }
             OPCODE_TEXT | OPCODE_BINARY | OPCODE_CONTINUATION => {
                 debug!("Ignoring WebSocket message from client");
             }
@@ -359,12 +413,95 @@ async fn read_loop(reader: &mut TcpReader<'_>, pong: &PongSignal) -> Result<(), 
     }
 }
 
+fn reply(replies: &Replies, text: &str) {
+    let mut message = Reply::new();
+    let _ = message.push_str(text);
+    let _ = replies.try_send(message);
+}
+
+/// Handles a text message, see `control`. Errors close the connection.
+async fn handle_message(
+    payload: &[u8],
+    session: &Session,
+    patterns: &PatternSender,
+    replies: &Replies,
+) -> Result<(), ServerError> {
+    session.last_message.set(Instant::now());
+
+    let Some(command) = core::str::from_utf8(payload).ok().and_then(control::parse) else {
+        reply(replies, r#"{"type":"error","message":"unknown message"}"#);
+        return Ok(());
+    };
+
+    match command {
+        Command::Ping => {}
+        Command::Auth(code) => {
+            let Some(expected) = session.code else {
+                reply(replies, r#"{"type":"auth","ok":false,"reason":"disabled"}"#);
+                return Ok(());
+            };
+            if control::code_matches(&expected, code) {
+                if control::take(session.id) {
+                    session.controlling.set(true);
+                    info!("Client {} controls the machine", session.id);
+                    reply(replies, r#"{"type":"auth","ok":true}"#);
+                } else {
+                    reply(replies, r#"{"type":"auth","ok":false,"reason":"busy"}"#);
+                }
+            } else {
+                let failures = session.failures.get() + 1;
+                session.failures.set(failures);
+                warn!("Wrong control code from client {}", session.id);
+                // Slows down guessing
+                Timer::after(Duration::from_secs(1)).await;
+                reply(replies, r#"{"type":"auth","ok":false,"reason":"code"}"#);
+                if failures >= control::MAX_CODE_FAILURES {
+                    return Err(ServerError::Protocol("too many wrong control codes"));
+                }
+            }
+        }
+        _ if !session.controlling.get() => {
+            reply(replies, r#"{"type":"error","message":"not in control"}"#);
+        }
+        Command::Play(pattern) if pattern < pattern_list().len() => {
+            patterns.send(PatternEvent::Play(pattern));
+        }
+        Command::Play(_) => reply(replies, r#"{"type":"error","message":"unknown pattern"}"#),
+        Command::Pause => patterns.send(PatternEvent::Pause),
+        Command::Resume => patterns.send(PatternEvent::Resume),
+        Command::Stop => patterns.send(PatternEvent::Stop),
+        Command::Set {
+            speed,
+            depth,
+            stroke,
+            sensation,
+        } => {
+            // Clamped to their ranges by the pattern engine
+            if let Some(value) = speed {
+                patterns.update(PatternUpdate::Speed(value));
+            }
+            if let Some(value) = depth {
+                patterns.update(PatternUpdate::Depth(value));
+            }
+            if let Some(value) = stroke {
+                patterns.update(PatternUpdate::Stroke(value));
+            }
+            if let Some(value) = sensation {
+                patterns.update(PatternUpdate::Sensation(value));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Streams motion samples and pattern state changes to the client
 async fn write_loop(
     writer: &mut TcpWriter<'_>,
     samples: &mut MotionSampleSubscriber,
     patterns: &PatternSender,
     pong: &PongSignal,
+    session: &Session,
+    replies: &Replies,
 ) -> Result<(), ServerError> {
     let mut state_ticker = Ticker::every(Duration::from_millis(STATE_CHECK_INTERVAL_MS));
     let resend_every = STATE_RESEND_INTERVAL_MS / STATE_CHECK_INTERVAL_MS;
@@ -373,15 +510,33 @@ async fn write_loop(
     let mut message: String<256> = String::new();
 
     loop {
-        match select3(samples.next_message(), state_ticker.next(), pong.wait()).await {
-            Either3::First(WaitResult::Message(sample)) => {
+        match select4(
+            samples.next_message(),
+            state_ticker.next(),
+            pong.wait(),
+            replies.receive(),
+        )
+        .await
+        {
+            Either4::First(WaitResult::Message(sample)) => {
                 json::motion(&sample, &mut message);
                 send_frame(writer, OPCODE_TEXT, message.as_bytes()).await?;
             }
-            Either3::First(WaitResult::Lagged(missed)) => {
+            Either4::First(WaitResult::Lagged(missed)) => {
                 debug!("Telemetry client lagging, skipped {} samples", missed);
             }
-            Either3::Second(()) => {
+            Either4::Second(()) => {
+                // A controlling client that goes quiet stops the machine
+                if session.controlling.get()
+                    && Instant::now() - session.last_message.get() > control::HEARTBEAT_TIMEOUT
+                {
+                    warn!("Controlling client {} went quiet, stopping", session.id);
+                    patterns.send(PatternEvent::Stop);
+                    control::release(session.id);
+                    session.controlling.set(false);
+                    send_frame(writer, OPCODE_TEXT, br#"{"type":"control","state":"lost"}"#).await?;
+                }
+
                 let current = (patterns.phase(), patterns.state());
                 ticks_since_state = ticks_since_state.saturating_add(1);
                 if last_state != Some(current) || ticks_since_state >= resend_every {
@@ -391,8 +546,11 @@ async fn write_loop(
                     ticks_since_state = 0;
                 }
             }
-            Either3::Third(payload) => {
+            Either4::Third(payload) => {
                 send_frame(writer, OPCODE_PONG, &payload).await?;
+            }
+            Either4::Fourth(text) => {
+                send_frame(writer, OPCODE_TEXT, text.as_bytes()).await?;
             }
         }
     }
