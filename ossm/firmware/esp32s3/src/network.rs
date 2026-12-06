@@ -36,6 +36,9 @@ const PROVISIONING_WINDOW: Duration = Duration::from_secs(120);
 const HOSTNAME: &str = "ossm";
 /// The channel ESP-NOW uses without WiFi, and the M5 remote's default.
 const DIRECT_CHANNEL: u8 = 1;
+/// How long to try joining the home WiFi before falling back to direct mode.
+/// Trying keeps the radio hopping channels, which interrupts ESP-NOW.
+const HOME_WIFI_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Sockets for the telemetry server plus one for DHCP.
 const SOCKETS: usize = web_telemetry::SOCKETS + 1;
@@ -161,7 +164,21 @@ async fn connection_task(
                 )
                 .await
                 {
-                    Either::First(never) => match never {},
+                    // The home WiFi is not reachable: work directly until the
+                    // next restart (the stored mode stays home WiFi)
+                    Either::First(()) => {
+                        let _ = controller.disconnect_async().await;
+                        warn!(
+                            "WiFi '{}' not reachable, using direct mode until the next restart",
+                            ssid
+                        );
+                        HOME_MODE.store(false, Ordering::Release);
+                        provisioning::set_status("home:unavailable");
+                        if let Err(err) = esp_now.set_channel(DIRECT_CHANNEL) {
+                            warn!("Could not set the ESP-NOW channel: {:?}", err);
+                        }
+                        wait_for_new_mode(&mode, &mut unsaved, store, &motion).await
+                    }
                     Either::Second(next) => {
                         let _ = controller.disconnect_async().await;
                         next
@@ -217,11 +234,17 @@ async fn wait_for_new_mode(
     }
 }
 
-async fn stay_connected(
-    controller: &mut WifiController<'static>,
-    ssid: &str,
-) -> core::convert::Infallible {
+/// Keeps the WiFi connected. Returns only if it could not connect within
+/// [`HOME_WIFI_TIMEOUT`]; once connected it keeps reconnecting, e.g. while
+/// the router restarts.
+async fn stay_connected(controller: &mut WifiController<'static>, ssid: &str) {
+    let give_up_at = Instant::now() + HOME_WIFI_TIMEOUT;
+    let mut connected_once = false;
     loop {
+        if !connected_once && Instant::now() >= give_up_at {
+            return;
+        }
+
         if matches!(esp_radio::wifi::sta_state(), WifiStaState::Connected) {
             controller.wait_for_event(WifiEvent::StaDisconnected).await;
             warn!("WiFi disconnected");
@@ -231,7 +254,10 @@ async fn stay_connected(
 
         info!("Connecting to WiFi '{}'", ssid);
         match controller.connect_async().await {
-            Ok(()) => info!("WiFi connected"),
+            Ok(()) => {
+                info!("WiFi connected");
+                connected_once = true;
+            }
             Err(err) => {
                 error!("Failed to connect to WiFi: {:?}", err);
                 Timer::after(Duration::from_millis(5000)).await;
