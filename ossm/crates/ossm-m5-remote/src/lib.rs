@@ -9,8 +9,8 @@ use embassy_time::{Duration, Instant, Ticker};
 use esp_radio::esp_now::{
     BROADCAST_ADDRESS, EspNowManager, EspNowReceiver, EspNowSender, PeerInfo,
 };
-use log::{error, info};
-use pattern_engine::{PatternEvent, PatternSender, PatternUpdate};
+use log::{error, info, warn};
+use pattern_engine::{PatternEvent, PatternSender, PatternUpdate, pattern_list};
 use portable_atomic::{AtomicU32, AtomicU64};
 use zerocopy::{Immutable, IntoBytes, KnownLayout, TryFromBytes};
 
@@ -22,78 +22,34 @@ static LAST_HEARTBEAT: AtomicU64 = AtomicU64::new(0);
 static CONNECTED: AtomicBool = AtomicBool::new(false);
 static CURRENT_PATTERN_IDX: AtomicU32 = AtomicU32::new(0);
 
-// The M5 remote has a hardcoded pattern list that differs in order (and
-// contents) from the pattern engine's `AnyPattern::all_builtin()`.
+// The M5 remote's original pattern roller, in its order. Mapped to the
+// pattern engine by name, so the engine can add and reorder patterns.
+// Remotes that know the engine's list (fetched over BLE) send
+// `M5Command::PatternEngine` with the engine index instead.
+const REMOTE_PATTERNS: [&str; 8] = [
+    "Simple Stroke",
+    "Teasing Pounding",
+    "Robo Stroke",
+    "Half'n'Half",
+    "Deeper",
+    "Stop'n'Go",
+    "Insist",
+    "Knot",
+];
 
-/// The pattern list as it appears on the M5 remote's UI roller.
-///
-/// Variants without an engine equivalent return `None` from
-/// [`Self::to_engine_index`].
-#[derive(Debug, Clone, Copy)]
-enum RemotePattern {
-    SimpleStroke,
-    TeasingPounding,
-    RoboStroke,
-    HalfnHalf,
-    Deeper,
-    StopNGo,
-    Insist,
-    Knot,
+/// Engine index of the pattern at `remote_idx` on the remote's roller.
+fn remote_to_engine(remote_idx: u32) -> Option<usize> {
+    let name = REMOTE_PATTERNS.get(remote_idx as usize)?;
+    pattern_list().iter().position(|meta| meta.name == *name)
 }
 
-impl RemotePattern {
-    fn from_remote_index(idx: u32) -> Option<Self> {
-        match idx {
-            0 => Some(Self::SimpleStroke),
-            1 => Some(Self::TeasingPounding),
-            2 => Some(Self::RoboStroke),
-            3 => Some(Self::HalfnHalf),
-            4 => Some(Self::Deeper),
-            5 => Some(Self::StopNGo),
-            6 => Some(Self::Insist),
-            7 => Some(Self::Knot),
-            _ => None,
-        }
-    }
-
-    fn from_engine_index(idx: u32) -> Option<Self> {
-        match idx {
-            0 => Some(Self::SimpleStroke),
-            1 => Some(Self::Deeper),
-            2 => Some(Self::HalfnHalf),
-            3 => Some(Self::StopNGo),
-            4 => Some(Self::TeasingPounding),
-            _ => None, // Torque (5), None (6) have no remote equivalent
-        }
-    }
-
-    /// Convert to an engine pattern index.
-    ///
-    /// Patterns without an engine implementation map to the None pattern
-    /// (index 6), which holds position.
-    fn to_engine_index(self) -> u32 {
-        match self {
-            Self::SimpleStroke => 0,
-            Self::Deeper => 1,
-            Self::HalfnHalf => 2,
-            Self::StopNGo => 3,
-            Self::TeasingPounding => 4,
-            Self::RoboStroke | Self::Insist | Self::Knot => 6, // None pattern
-        }
-    }
-
-    fn to_remote_index(self) -> u32 {
-        match self {
-            Self::SimpleStroke => 0,
-            Self::TeasingPounding => 1,
-            Self::RoboStroke => 2,
-            Self::HalfnHalf => 3,
-            Self::Deeper => 4,
-            Self::StopNGo => 5,
-            Self::Insist => 6,
-            Self::Knot => 7,
-        }
-    }
+/// Roller index on the remote of the engine pattern at `engine_idx`.
+fn engine_to_remote(engine_idx: u32) -> Option<u32> {
+    let name = pattern_list().get(engine_idx as usize)?.name;
+    REMOTE_PATTERNS
+        .iter()
+        .position(|remote| *remote == name)
+        .map(|idx| idx as u32)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -125,6 +81,10 @@ enum M5Command {
     CumSize = 22,
     CumAccel = 23,
 
+    /// Select a pattern by its pattern engine index (value). Sent by remotes
+    /// that fetched the engine's pattern list.
+    PatternEngine = 30,
+
     Connect = 88,
 
     #[default]
@@ -151,9 +111,7 @@ struct M5Packet {
 impl M5Packet {
     fn heartbeat_packet(config: RemoteConfig) -> Self {
         let engine_idx = CURRENT_PATTERN_IDX.load(Ordering::Acquire);
-        let remote_idx = RemotePattern::from_engine_index(engine_idx)
-            .map(|p| p.to_remote_index())
-            .unwrap_or(0);
+        let remote_idx = engine_to_remote(engine_idx).unwrap_or(0);
         Self {
             connected: true,
             target: M5_ID,
@@ -272,13 +230,16 @@ async fn receiver_task(
                 let sensation = (packet.value as f64) / 100.0;
                 patterns.update(PatternUpdate::Sensation(sensation));
             }
-            M5Command::Pattern => {
-                let remote_idx = packet.value as u32;
-                if let Some(pattern) = RemotePattern::from_remote_index(remote_idx) {
-                    let engine_idx = pattern.to_engine_index();
-                    CURRENT_PATTERN_IDX.store(engine_idx, Ordering::Release);
-                    info!("Switching to pattern {}", engine_idx);
-                    patterns.send(PatternEvent::Play(engine_idx as usize));
+            M5Command::Pattern => match remote_to_engine(packet.value as u32) {
+                Some(engine_idx) => play_pattern(patterns, engine_idx),
+                None => warn!("Unknown remote pattern {}", packet.value),
+            },
+            M5Command::PatternEngine => {
+                let engine_idx = packet.value as usize;
+                if engine_idx < pattern_list().len() {
+                    play_pattern(patterns, engine_idx);
+                } else {
+                    warn!("Unknown pattern {}", engine_idx);
                 }
             }
             M5Command::Heartbeat => {
@@ -368,4 +329,10 @@ pub fn set_current_pattern(idx: u32) {
 
 pub fn current_pattern() -> u32 {
     CURRENT_PATTERN_IDX.load(Ordering::Acquire)
+}
+
+fn play_pattern(patterns: &PatternSender, engine_idx: usize) {
+    CURRENT_PATTERN_IDX.store(engine_idx as u32, Ordering::Release);
+    info!("Switching to pattern {}", pattern_list()[engine_idx].name);
+    patterns.send(PatternEvent::Play(engine_idx));
 }
