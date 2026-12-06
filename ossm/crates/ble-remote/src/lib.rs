@@ -1,9 +1,12 @@
 #![no_std]
 
 use core::{
+    cell::Cell,
     fmt::Write,
     sync::atomic::{AtomicBool, Ordering},
 };
+
+pub mod provisioning;
 
 pub const CONNECTIONS_MAX: usize = 1;
 pub const L2CAP_CHANNELS_MAX: usize = 2;
@@ -30,6 +33,8 @@ const SPEED_KNOB_UUID: Uuid = uuid!("522b443a-4f53-534d-1010-420badbabe69");
 const CURRENT_STATE_UUID: Uuid = uuid!("522b443a-4f53-534d-2000-420badbabe69");
 const PATTERN_LIST_UUID: Uuid = uuid!("522b443a-4f53-534d-3000-420badbabe69");
 const PATTERN_DESCRIPTION_UUID: Uuid = uuid!("522b443a-4f53-534d-3010-420badbabe69");
+const WIFI_CONFIG_UUID: Uuid = uuid!("522b443a-4f53-534d-4000-420badbabe69");
+const WIFI_STATUS_UUID: Uuid = uuid!("522b443a-4f53-534d-4010-420badbabe69");
 
 static CONNECTED: AtomicBool = AtomicBool::new(false);
 
@@ -61,6 +66,14 @@ struct OssmService {
 
     #[characteristic(uuid = PATTERN_DESCRIPTION_UUID, read, write)]
     pattern_description: String<MAX_PATTERN_LENGTH>,
+
+    /// WiFi settings from a remote, see `provisioning`. Write only.
+    #[characteristic(uuid = WIFI_CONFIG_UUID, write)]
+    wifi_config: heapless::Vec<u8, { provisioning::MAX_PAYLOAD_LENGTH }>,
+
+    /// WiFi connection status, see `provisioning::set_status`.
+    #[characteristic(uuid = WIFI_STATUS_UUID, read)]
+    wifi_status: String<{ provisioning::MAX_STATUS_LENGTH }>,
 }
 
 fn get_all_patterns_json() -> String<MAX_PATTERN_LENGTH> {
@@ -95,21 +108,51 @@ fn get_pattern_description(index: usize) -> String<MAX_PATTERN_LENGTH> {
     output
 }
 
+type BleStack = trouble_host::Stack<
+    'static,
+    ExternalController<BleConnector<'static>, 20>,
+    DefaultPacketPool,
+>;
+
 pub fn start(
     spawner: &Spawner,
     connector: BleConnector<'static>,
     patterns: &'static PatternSender,
 ) {
+    start_with(spawner, connector, patterns, |stack| stack);
+}
+
+/// Like [`start`], and lets paired remotes change the WiFi settings, see
+/// [`provisioning`]. `rng` seeds the pairing keys and must be cryptographically
+/// secure.
+#[cfg(feature = "provisioning")]
+pub fn start_with_provisioning<R: rand_core::RngCore + rand_core::CryptoRng>(
+    spawner: &Spawner,
+    connector: BleConnector<'static>,
+    patterns: &'static PatternSender,
+    rng: &mut R,
+) {
+    start_with(spawner, connector, patterns, |stack| {
+        // "Just works" LE Secure Connections pairing: encrypts the link
+        // against eavesdropping. The remote has no way to show or enter a code.
+        stack
+            .set_random_generator_seed(rng)
+            .set_io_capabilities(IoCapabilities::NoInputNoOutput)
+    });
+}
+
+fn start_with(
+    spawner: &Spawner,
+    connector: BleConnector<'static>,
+    patterns: &'static PatternSender,
+    configure: impl FnOnce(BleStack) -> BleStack,
+) {
     let bt_controller: ExternalController<_, 20> = ExternalController::new(connector);
 
     let resources = mk_static!(HostResources<DefaultPacketPool, CONNECTIONS_MAX, L2CAP_CHANNELS_MAX>, HostResources::new());
     let stack = mk_static!(
-        trouble_host::Stack<
-            'static,
-            ExternalController<BleConnector<'static>, 20>,
-            DefaultPacketPool,
-        >,
-        trouble_host::new(bt_controller, resources)
+        BleStack,
+        configure(trouble_host::new(bt_controller, resources))
     );
 
     let Host {
@@ -187,7 +230,10 @@ pub async fn ble_events_task(
                     .with_attribute_server(&server)
                     .expect("Could not transform connection into GATT connection");
 
-                let events = gatt_events_task(&server, &gatt_connection, patterns);
+                // Only sessions that controlled the machine stop it when they
+                // end, so e.g. a remote changing the WiFi settings does not.
+                let controlled = Cell::new(false);
+                let events = gatt_events_task(&server, &gatt_connection, patterns, &controlled);
                 let notify = state_notifications(&server, &gatt_connection, patterns);
 
                 match select(events, notify).await {
@@ -202,8 +248,12 @@ pub async fn ble_events_task(
                     },
                 }
 
-                patterns.send(PatternEvent::Stop);
-                info!("BLE session ended, stopping engine");
+                if controlled.get() {
+                    patterns.send(PatternEvent::Stop);
+                    info!("BLE session ended, stopping engine");
+                } else {
+                    info!("BLE session ended");
+                }
             }
             Err(err) => {
                 error!("[adv] error: {:?}", err);
@@ -227,11 +277,41 @@ async fn gatt_events_task<P: PacketPool>(
     server: &Server<'_>,
     connection: &GattConnection<'_, '_, P>,
     patterns: &'static PatternSender,
+    controlled: &Cell<bool>,
 ) -> Result<(), Error> {
     let reason = loop {
         match connection.next().await {
             GattConnectionEvent::Disconnected { reason } => break reason,
             GattConnectionEvent::Gatt { event } => {
+                // WiFi settings are validated before accepting, so a rejected
+                // write is never stored
+                let wifi_verdict = match &event {
+                    GattEvent::Write(write_event)
+                        if write_event.handle() == server.ossm_service.wifi_config.handle =>
+                    {
+                        Some(provisioning::validate(connection.raw(), write_event.data()))
+                    }
+                    _ => None,
+                };
+                if let Some(verdict) = wifi_verdict {
+                    let reply = match &verdict {
+                        Ok(_) => event.accept(),
+                        Err(code) => {
+                            warn!("Rejected WiFi settings: {:?}", code);
+                            event.reject(*code)
+                        }
+                    };
+                    match reply {
+                        Ok(reply) => reply.send().await,
+                        Err(e) => error!("[gatt] error sending response: {:?}", e),
+                    }
+                    if let Ok(mode) = verdict {
+                        info!("Received WiFi settings from a remote");
+                        provisioning::REQUEST.signal(mode);
+                    }
+                    continue;
+                }
+
                 let mut write = false;
                 let mut event_handle = 0;
                 match &event {
@@ -246,6 +326,9 @@ async fn gatt_events_task<P: PacketPool>(
                         if event.handle() == server.ossm_service.pattern_list.handle {
                             let patterns = get_all_patterns_json();
                             server.set(&server.ossm_service.pattern_list, &patterns)?;
+                        }
+                        if event.handle() == server.ossm_service.wifi_status.handle {
+                            server.set(&server.ossm_service.wifi_status, &provisioning::status())?;
                         }
                     }
                     GattEvent::Write(event) => {
@@ -266,6 +349,7 @@ async fn gatt_events_task<P: PacketPool>(
                 // This is here because the event needs to be accepted before the data can be accessed
                 if write {
                     if event_handle == server.ossm_service.primary_command.handle {
+                        controlled.set(true);
                         let command: String<MAX_COMMAND_LENGTH> =
                             server.get(&server.ossm_service.primary_command)?;
 
@@ -293,6 +377,15 @@ async fn gatt_events_task<P: PacketPool>(
             | GattConnectionEvent::ConnectionParamsUpdated { .. }
             | GattConnectionEvent::RequestConnectionParams { .. }
             | GattConnectionEvent::DataLengthUpdated { .. } => {}
+            #[cfg(feature = "provisioning")]
+            GattConnectionEvent::PairingComplete { security_level, .. } => {
+                info!("[gatt] paired: {:?}", security_level)
+            }
+            #[cfg(feature = "provisioning")]
+            GattConnectionEvent::PairingFailed(err) => warn!("[gatt] pairing failed: {:?}", err),
+            // Pass key events: not used, there is no display or keyboard
+            #[allow(unreachable_patterns)]
+            _ => {}
         }
     };
     CONNECTED.store(false, Ordering::Release);
