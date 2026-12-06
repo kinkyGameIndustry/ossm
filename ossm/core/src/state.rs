@@ -39,6 +39,49 @@ impl MotionState {
     }
 }
 
+/// One motion controller update, for real-time telemetry.
+///
+/// Published by the controller on every update (every
+/// `update_interval_secs`), so subscribers see the exact trajectory the
+/// motor was commanded to follow.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MotionSample {
+    /// Controller time in µs: update count × update interval. Monotonic,
+    /// starts at 0 when the controller starts.
+    pub timestamp_us: u64,
+    pub phase: MotionPhase,
+    /// Position last commanded to the board (mm from home).
+    pub position_mm: f64,
+    /// Signed velocity (mm/s, positive = extending). 0 when not moving.
+    pub velocity_mm_s: f64,
+    /// Signed acceleration (mm/s²). 0 when not moving.
+    pub acceleration_mm_s2: f64,
+    /// Where the current move is heading (mm). Equals the position when
+    /// there is no move.
+    pub target_mm: f64,
+}
+
+/// Capacity of the sample channel: how far a subscriber may fall behind
+/// before the oldest samples are dropped for it.
+pub const SAMPLE_QUEUE_LEN: usize = 32;
+/// Maximum number of concurrent sample subscribers.
+pub const SAMPLE_SUBSCRIBERS: usize = 4;
+
+/// Broadcast channel for [`MotionSample`]s. Publishing never blocks; lagging
+/// subscribers lose the oldest samples.
+type SampleChannel =
+    PubSubChannel<CriticalSectionRawMutex, MotionSample, SAMPLE_QUEUE_LEN, SAMPLE_SUBSCRIBERS, 0>;
+
+/// Subscriber to the [`MotionSample`] stream.
+pub type MotionSampleSubscriber = pubsub::Subscriber<
+    'static,
+    CriticalSectionRawMutex,
+    MotionSample,
+    SAMPLE_QUEUE_LEN,
+    SAMPLE_SUBSCRIBERS,
+    0,
+>;
+
 /// Broadcast channel for [`MotionPhase`] transitions.
 ///
 /// Uses `PubSubChannel` so subscribers can be created and dropped
@@ -53,6 +96,7 @@ type PhaseChannel = PubSubChannel<CriticalSectionRawMutex, MotionPhase, 1, 8, 0>
 pub(crate) struct MotionStateChannels {
     state: Mutex<CriticalSectionRawMutex, Cell<MotionState>>,
     phase: PhaseChannel,
+    samples: SampleChannel,
 }
 
 impl MotionStateChannels {
@@ -60,7 +104,28 @@ impl MotionStateChannels {
         Self {
             state: Mutex::new(Cell::new(MotionState::new())),
             phase: PhaseChannel::new(),
+            samples: SampleChannel::new(),
         }
+    }
+
+    pub(crate) fn publish_sample(&self, sample: MotionSample) {
+        self.samples.immediate_publisher().publish_immediate(sample);
+    }
+
+    pub fn sample_subscriber(
+        &self,
+    ) -> Result<
+        pubsub::Subscriber<
+            '_,
+            CriticalSectionRawMutex,
+            MotionSample,
+            SAMPLE_QUEUE_LEN,
+            SAMPLE_SUBSCRIBERS,
+            0,
+        >,
+        pubsub::Error,
+    > {
+        self.samples.subscriber()
     }
 
     pub(crate) fn update(&self, new_state: MotionState) {

@@ -29,7 +29,7 @@ pub use observer::MotionObserver;
 pub use receiver::MotionReceiver;
 pub use sender::MotionSender;
 use state::MotionStateChannels;
-pub use state::{MotionPhase, MotionState};
+pub use state::{MotionPhase, MotionSample, MotionSampleSubscriber, MotionState};
 pub use transport::{
     Modbus, ModbusTransport, PositionFeedback, ReadNonBlocking, Rs485ModbusTransport,
     SoftwarePositionCounter, StepDirConfig, StepDirError, StepDirMotor, StepOutput,
