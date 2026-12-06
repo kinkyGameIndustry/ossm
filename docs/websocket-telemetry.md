@@ -38,14 +38,14 @@ without this feature) or in **home WiFi** mode. It starts in, in order:
 ### From The M5 Remote
 
 With the [M5 remote fork](https://github.com/kinkyGameIndustry/OSSM-M5-Remote/tree/home-wifi-channel#home-wifi-optional)
-the remote chooses: tick *WiFi* in its settings and press Save to send its home WiFi to the
-machine, untick it for direct. The remote joins the same network, so ESP-NOW keeps working on
-the router's channel.
+the remote chooses. It only offers home WiFi when it could join that network itself at start;
+then tick *WiFi* in its settings and press Save to send the network to the machine, untick it for
+direct. The remote stays on the same network, so ESP-NOW keeps working on the router's channel.
 
-| 1. Tick WiFi, Save | 2. Paired, sent | 3. Connected |
+| 1. WiFi reachable | 2. Tick WiFi, Save: paired, sent | 3. Connected |
 |---|---|---|
-| <img src="https://raw.githubusercontent.com/kinkyGameIndustry/OSSM-M5-Remote/home-wifi-channel/image/wifi/2-settings-direct.png" width="240"> | <img src="https://raw.githubusercontent.com/kinkyGameIndustry/OSSM-M5-Remote/home-wifi-channel/image/wifi/4-settings-joining.png" width="240"> | <img src="https://raw.githubusercontent.com/kinkyGameIndustry/OSSM-M5-Remote/home-wifi-channel/image/wifi/5-settings-connected.png" width="240"> |
-| Within 2 minutes after the machine was switched on | The link is encrypted before the password is sent | The address of the live viewer |
+| <img src="https://raw.githubusercontent.com/kinkyGameIndustry/OSSM-M5-Remote/home-wifi-channel/image/wifi/05-available.png" width="240"> | <img src="https://raw.githubusercontent.com/kinkyGameIndustry/OSSM-M5-Remote/home-wifi-channel/image/wifi/07-joining.png" width="240"> | <img src="https://raw.githubusercontent.com/kinkyGameIndustry/OSSM-M5-Remote/home-wifi-channel/image/wifi/08-connected.png" width="240"> |
+| The remote could join the network | The link is encrypted before the password is sent | The address of the live viewer |
 
 See the remote's README for every step.
 
@@ -54,7 +54,7 @@ Any BLE client can do the same with the OSSM BLE service (`522b443a-4f53-534d-00
 | Characteristic                         | Access                      | Value |
 |----------------------------------------|-----------------------------|-------|
 | `522b443a-4f53-534d-4000-420badbabe69` | write (encrypted link only) | `[1][mode][ssid length][ssid][password length][password]`, mode 0 = direct (only `[1][0]`), 1 = home WiFi. UTF-8, SSID ≤ 32 and password ≤ 64 bytes |
-| `522b443a-4f53-534d-4010-420badbabe69` | read                        | `direct`, `home:connecting` or `home:<ip address>` |
+| `522b443a-4f53-534d-4010-420badbabe69` | read                        | `direct`, `home:connecting`, `home:<ip address>` or `home:unavailable` |
 
 Writes are rejected with:
 
@@ -65,6 +65,11 @@ Writes are rejected with:
 - *Value Not Allowed* for an invalid value
 
 The machine switches immediately, without restarting, and stores the mode once it stands still.
+
+If the machine can not join the home WiFi within 30 seconds (e.g. the router is off), it works
+directly on channel 1 until its next start and reports `home:unavailable`; the stored mode stays
+home WiFi. Trying longer would keep the radio hopping between channels, which interrupts ESP-NOW.
+Once connected it keeps reconnecting, e.g. while the router restarts.
 Storing pauses the motion controller for a few tens of milliseconds, which is why it never
 happens while the machine moves.
 
