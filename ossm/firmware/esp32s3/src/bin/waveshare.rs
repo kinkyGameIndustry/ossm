@@ -27,6 +27,7 @@ async fn main(spawner: embassy_executor::Spawner) {
         timg0: p.TIMG0,
         sw_int: p.SW_INTERRUPT,
         cpu_ctrl: p.CPU_CTRL,
+        lpwr: p.LPWR,
         #[cfg(feature = "websocket")]
         flash: p.FLASH,
     };

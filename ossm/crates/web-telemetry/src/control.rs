@@ -5,13 +5,13 @@
 //! every start, readable over an encrypted BLE link, e.g. shown by the M5
 //! remote as a QR code). One client controls at a time. It must send a
 //! message at least every [`HEARTBEAT_TIMEOUT`]; if it goes quiet or
-//! disconnects, the machine stops.
+//! disconnects, the machine pauses (it stops moving but stays homed).
 
 use core::sync::atomic::{AtomicU8, Ordering};
 
 use embassy_time::Duration;
 
-/// A controlling client that is silent for this long stops the machine.
+/// A controlling client that is silent for this long pauses the machine.
 pub const HEARTBEAT_TIMEOUT: Duration = Duration::from_millis(2000);
 /// Wrong codes before the connection is closed.
 pub const MAX_CODE_FAILURES: u8 = 3;
@@ -65,7 +65,11 @@ pub enum Command<'a> {
         depth: Option<f64>,
         stroke: Option<f64>,
         sensation: Option<f64>,
+        /// Acceleration limit of manual moves, fraction of the machine max
+        acceleration: Option<f64>,
     },
+    /// Move to a position (fraction of the range, 0..1) and hold it
+    Move(f64),
 }
 
 /// Parse a message like `{"type":"play","pattern":3}`. Only flat objects with
@@ -84,14 +88,18 @@ pub fn parse(text: &str) -> Option<Command<'_>> {
         "pause" => Some(Command::Pause),
         "resume" => Some(Command::Resume),
         "stop" => Some(Command::Stop),
+        "move" => number_field(text, "position")
+            .filter(|position| (0.0..=1.0).contains(position))
+            .map(Command::Move),
         "set" => {
             let set = Command::Set {
                 speed: number_field(text, "speed"),
                 depth: number_field(text, "depth"),
                 stroke: number_field(text, "stroke"),
                 sensation: number_field(text, "sensation"),
+                acceleration: number_field(text, "acceleration"),
             };
-            (set != Command::Set { speed: None, depth: None, stroke: None, sensation: None })
+            (set != Command::Set { speed: None, depth: None, stroke: None, sensation: None, acceleration: None })
                 .then_some(set)
         }
         _ => None,
@@ -140,9 +148,15 @@ mod tests {
         assert_eq!(parse(r#"{"type":"ping"}"#), Some(Command::Ping));
         assert_eq!(parse(r#"{ "type" : "play" , "pattern" : 7 }"#), Some(Command::Play(7)));
         assert_eq!(parse(r#"{"type":"stop"}"#), Some(Command::Stop));
+        assert_eq!(parse(r#"{"type":"move","position":0.25}"#), Some(Command::Move(0.25)));
+        assert_eq!(parse(r#"{"type":"move","position":1}"#), Some(Command::Move(1.0)));
         assert_eq!(
             parse(r#"{"type":"set","speed":0.5,"sensation":-0.25}"#),
-            Some(Command::Set { speed: Some(0.5), depth: None, stroke: None, sensation: Some(-0.25) })
+            Some(Command::Set { speed: Some(0.5), depth: None, stroke: None, sensation: Some(-0.25), acceleration: None })
+        );
+        assert_eq!(
+            parse(r#"{"type":"set","acceleration":0.05}"#),
+            Some(Command::Set { speed: None, depth: None, stroke: None, sensation: None, acceleration: Some(0.05) })
         );
     }
 
@@ -153,6 +167,9 @@ mod tests {
         assert_eq!(parse(r#"{"type":"play"}"#), None);
         assert_eq!(parse(r#"{"type":"set"}"#), None);
         assert_eq!(parse(r#"{"type":"set","speed":"fast"}"#), None);
+        assert_eq!(parse(r#"{"type":"move","position":1.5}"#), None);
+        assert_eq!(parse(r#"{"type":"move","position":-0.1}"#), None);
+        assert_eq!(parse(r#"{"type":"move"}"#), None);
         assert_eq!(parse(r#"{"type":"explode"}"#), None);
         assert_eq!(parse("not json"), None);
         // A value that looks like a key does not count

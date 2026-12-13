@@ -24,44 +24,23 @@ use sha1::{Digest, Sha1};
 
 use crate::control::{self, Command};
 use crate::secure::{self, Cipher, PROOF_LENGTH, SALT_LENGTH, TAG_LENGTH};
-use crate::{ControlCode, HTTP_PORT, MAX_CLIENTS, MachineInfo, Security, json};
+use crate::{CONNECTIONS, ControlCode, HTTP_PORT, MAX_CLIENTS, MachineInfo, Security, json};
 
 struct Asset {
     path: &'static str,
     content_type: &'static str,
+    /// Changes when the file changes, so browsers can keep their copy
+    etag: &'static str,
     body: &'static [u8],
+    /// `body` compressed with gzip, for browsers (they all accept it)
+    gzip: &'static [u8],
 }
 
-/// Files served over HTTP. `trajectory_recorder.*` is the pattern-engine
-/// compiled to WebAssembly (`bindings/trajectory-recorder`), used by the
-/// viewer to draw the expected trajectory. Rebuild with `just build-web-telemetry`.
-const ASSETS: &[Asset] = &[
-    Asset {
-        path: "/",
-        content_type: "text/html; charset=utf-8",
-        body: include_bytes!("../assets/index.html"),
-    },
-    Asset {
-        path: "/index.html",
-        content_type: "text/html; charset=utf-8",
-        body: include_bytes!("../assets/index.html"),
-    },
-    Asset {
-        path: "/trajectory_recorder.js",
-        content_type: "text/javascript; charset=utf-8",
-        body: include_bytes!("../assets/trajectory_recorder.js"),
-    },
-    Asset {
-        path: "/ossm-secure.js",
-        content_type: "text/javascript; charset=utf-8",
-        body: include_bytes!("../assets/ossm-secure.js"),
-    },
-    Asset {
-        path: "/trajectory_recorder_bg.wasm",
-        content_type: "application/wasm",
-        body: include_bytes!("../assets/trajectory_recorder_bg.wasm"),
-    },
-];
+// Files served over HTTP, made by `build.rs` from `assets/`.
+// `trajectory_recorder.*` is the pattern-engine compiled to WebAssembly
+// (`bindings/trajectory-recorder`), used by the viewer to draw the expected
+// trajectory. Rebuild with `just build-web-telemetry`.
+include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
@@ -88,9 +67,12 @@ const MAX_CONTROL_PAYLOAD: usize = 125;
 /// Longest message from a client that is read (encrypted, with its tag)
 const MAX_TEXT_PAYLOAD: usize = 256 + TAG_LENGTH;
 /// Longest message to a client, except `hello`
-const MAX_MESSAGE: usize = 320;
+const MAX_MESSAGE: usize = 448;
 /// A client must finish the handshake within this time
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// A connection must send its request within this time. Browsers open
+/// connections ahead of time; one that stays idle must not hold a slot long.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Connected WebSocket clients, reported in `status`
 static CLIENTS: AtomicU8 = AtomicU8::new(0);
@@ -146,7 +128,7 @@ pub async fn status_task(stack: Stack<'static>) {
 }
 
 /// One instance handles one connection at a time.
-#[embassy_executor::task(pool_size = MAX_CLIENTS)]
+#[embassy_executor::task(pool_size = CONNECTIONS)]
 pub async fn connection_task(
     id: usize,
     stack: Stack<'static>,
@@ -199,20 +181,24 @@ async fn handle_connection(
     let mut len = 0;
 
     // Read until the end of the request headers
-    let header_end = loop {
-        if len == buf.len() {
-            write_all_socket(socket, b"HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await?;
-            return Err(ServerError::Protocol("headers too large"));
+    let header_end = embassy_time::with_timeout(REQUEST_TIMEOUT, async {
+        loop {
+            if len == buf.len() {
+                write_all_socket(socket, b"HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await?;
+                break Err(ServerError::Protocol("headers too large"));
+            }
+            let n = socket.read(&mut buf[len..]).await?;
+            if n == 0 {
+                break Err(ServerError::Closed);
+            }
+            len += n;
+            if let Some(pos) = find(&buf[..len], b"\r\n\r\n") {
+                break Ok(pos);
+            }
         }
-        let n = socket.read(&mut buf[len..]).await?;
-        if n == 0 {
-            return Err(ServerError::Closed);
-        }
-        len += n;
-        if let Some(pos) = find(&buf[..len], b"\r\n\r\n") {
-            break pos;
-        }
-    };
+    })
+    .await
+    .map_err(|_| ServerError::Closed)??;
 
     let request = core::str::from_utf8(&buf[..header_end])
         .map_err(|_| ServerError::Protocol("request is not utf-8"))?;
@@ -223,6 +209,8 @@ async fn handle_connection(
 
     let mut upgrade = false;
     let mut ws_key = None;
+    let mut gzip = false;
+    let mut cached_etag = None;
     for line in lines {
         if let Some((name, value)) = line.split_once(':') {
             let (name, value) = (name.trim(), value.trim());
@@ -230,6 +218,10 @@ async fn handle_connection(
                 upgrade = true;
             } else if name.eq_ignore_ascii_case("sec-websocket-key") {
                 ws_key = Some(value);
+            } else if name.eq_ignore_ascii_case("accept-encoding") {
+                gzip = value.split(',').any(|coding| coding.trim().starts_with("gzip"));
+            } else if name.eq_ignore_ascii_case("if-none-match") {
+                cached_etag = Some(value);
             }
         }
     }
@@ -250,8 +242,13 @@ async fn handle_connection(
         };
         let accept = websocket_accept_key(key);
 
-        // Reserve a sample subscription before accepting the upgrade
-        let Ok(samples) = motion.subscribe_samples() else {
+        // Reserve a sample subscription before accepting the upgrade. The
+        // other connections stay free for loading the viewer.
+        let samples = match CLIENTS.load(Ordering::Relaxed) < MAX_CLIENTS as u8 {
+            true => motion.subscribe_samples().ok(),
+            false => None,
+        };
+        let Some(samples) = samples else {
             write_all_socket(socket, b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await?;
             return Err(ServerError::Protocol("no free telemetry subscriber"));
         };
@@ -279,16 +276,32 @@ async fn handle_connection(
 
     let path = path.split('?').next().unwrap_or("");
     match ASSETS.iter().find(|asset| asset.path == path) {
-        Some(asset) => {
-            let mut header: String<192> = String::new();
+        Some(asset) if cached_etag == Some(asset.etag) => {
+            // The browser has this version: no need to send it again
+            let mut header: String<160> = String::new();
             let _ = write!(
                 header,
-                "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
-                asset.content_type,
-                asset.body.len()
+                "HTTP/1.1 304 Not Modified\r\nETag: {}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
+                asset.etag
             );
             write_all_socket(socket, header.as_bytes()).await?;
-            write_all_socket(socket, asset.body).await?;
+        }
+        Some(asset) => {
+            let (body, encoding) = match gzip {
+                true => (asset.gzip, "Content-Encoding: gzip\r\n"),
+                false => (asset.body, ""),
+            };
+            let mut header: String<320> = String::new();
+            let _ = write!(
+                header,
+                "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\n{}ETag: {}\r\nVary: Accept-Encoding\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
+                asset.content_type,
+                body.len(),
+                encoding,
+                asset.etag,
+            );
+            write_all_socket(socket, header.as_bytes()).await?;
+            write_all_socket(socket, body).await?;
         }
         None => {
             write_all_socket(
@@ -368,10 +381,11 @@ async fn run_websocket(
     .await;
     CLIENTS.fetch_sub(1, Ordering::Relaxed);
 
-    // A controlling client that disconnects stops the machine
+    // A controlling client that disconnects pauses the machine: it stops
+    // moving but stays homed, so the next controller can resume
     if session.controlling.get() {
-        warn!("Controlling client disconnected, stopping");
-        patterns.send(PatternEvent::Stop);
+        warn!("Controlling client disconnected, pausing");
+        patterns.send(PatternEvent::Pause);
         control::release(session.id);
         session.controlling.set(false);
     }
@@ -613,12 +627,18 @@ async fn handle_message(
         Command::Pause => patterns.send(PatternEvent::Pause),
         Command::Resume => patterns.send(PatternEvent::Resume),
         Command::Stop => patterns.send(PatternEvent::Stop),
+        // Homes first if needed; motion limits apply as for patterns
+        Command::Move(position) => patterns.move_to(position),
         Command::Set {
             speed,
             depth,
             stroke,
             sensation,
+            acceleration,
         } => {
+            if let Some(value) = acceleration {
+                pattern_engine::set_manual_acceleration(value);
+            }
             // Clamped to their ranges by the pattern engine
             if let Some(value) = speed {
                 patterns.update(PatternUpdate::Speed(value));
@@ -675,12 +695,13 @@ async fn write_loop(
                 debug!("Telemetry client lagging, skipped {} samples", missed);
             }
             Either4::Second(()) => {
-                // A controlling client that goes quiet stops the machine
+                // A controlling client that goes quiet pauses the machine
+                // (it stays homed, so the client can resume after a hiccup)
                 if session.controlling.get()
                     && Instant::now() - session.last_message.get() > control::HEARTBEAT_TIMEOUT
                 {
-                    warn!("Controlling client {} went quiet, stopping", session.id);
-                    patterns.send(PatternEvent::Stop);
+                    warn!("Controlling client {} went quiet, pausing", session.id);
+                    patterns.send(PatternEvent::Pause);
                     control::release(session.id);
                     session.controlling.set(false);
                     send_text(writer, send, &mut buf, r#"{"type":"control","state":"lost"}"#)

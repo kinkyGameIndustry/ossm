@@ -98,4 +98,20 @@ pub trait Board {
     /// For many boards this is a no-op. Returns an error if a critical fault
     /// is detected — the motion controller will transition to a safe state.
     async fn tick(&mut self) -> Result<(), Self::Error>;
+
+    /// Find the far end of the rail, right after [`home`](Self::home).
+    ///
+    /// Moves slowly, with a low torque limit, away from home until the motor
+    /// stops against the far end, but at most `max_travel_mm`. Then returns
+    /// to `return_to_mm`, still slowly, and configures the motor for tracking
+    /// again. Returns the position of the far end in mm, or `None` if no end
+    /// was found or the board cannot measure it (the default).
+    async fn measure_travel_mm(
+        &mut self,
+        max_travel_mm: f64,
+        return_to_mm: f64,
+    ) -> Result<Option<f64>, Self::Error> {
+        let _ = (max_travel_mm, return_to_mm);
+        Ok(None)
+    }
 }

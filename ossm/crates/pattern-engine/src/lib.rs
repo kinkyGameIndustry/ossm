@@ -13,7 +13,7 @@ pub use engine::{EnginePhase, PatternEngine};
 pub use input::{PatternEvent, PatternState, PatternUpdate, SharedPatternState};
 pub use observer::PatternObserver;
 pub use pattern::{Pattern, PatternCtx};
-pub use runner::PatternRunner;
+pub use runner::{MANUAL_MIN_SPEED, PatternRunner, manual_acceleration, set_manual_acceleration};
 pub use sender::PatternSender;
 pub use util::scale;
 

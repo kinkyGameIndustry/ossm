@@ -17,7 +17,24 @@ pub struct Config {
     pub rs485_de: AnyPin<'static>,
 }
 
-pub type Transport = Rs485ModbusTransport<NonBlockingUart<'static>, Delay>;
+/// Waits by busy-looping instead of with an embassy timer.
+///
+/// While it waits for a reply, the RS485 transport polls the UART every
+/// 20 µs. With a timer for each poll, the motion task on core 1 scheduled
+/// thousands of timer wakeups per second, and after 15 to 25 minutes of
+/// playing a wakeup got lost: the motion task stopped for good while core 0
+/// kept running. Core 1 only runs the motion task, so busy-waiting there
+/// takes time from nothing else.
+#[derive(Clone, Copy, Default)]
+pub struct BusyDelay;
+
+impl embedded_hal_async::delay::DelayNs for BusyDelay {
+    async fn delay_ns(&mut self, ns: u32) {
+        esp_hal::delay::Delay::new().delay_nanos(ns);
+    }
+}
+
+pub type Transport = Rs485ModbusTransport<NonBlockingUart<'static>, BusyDelay>;
 pub type Motor = Motor57AIM<Modbus<Transport>, Delay>;
 
 pub async fn build(config: Config) -> Result<Motor, Fault> {
@@ -32,7 +49,7 @@ pub async fn build(config: Config) -> Result<Motor, Fault> {
     // touching UART1 registers concurrently.
     unsafe { crate::rs485::enable_uart1_rs485(config.rs485_de) };
 
-    let transport = Rs485ModbusTransport::new(NonBlockingUart(uart), Delay);
+    let transport = Rs485ModbusTransport::new(NonBlockingUart(uart), BusyDelay);
     provision(
         transport,
         DEFAULT_DEVICE_ADDR,

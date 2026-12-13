@@ -107,7 +107,10 @@ It also sends the DHCP hostname `ossm`, so depending on your router `ossm`, `oss
 - **M5 remote (ESP-NOW):** in home WiFi mode the radio uses the channel of your access point.
   The M5 remote must be on the same channel, which the M5 remote fork takes care of. The BLE
   remote is not affected.
-- Up to 3 clients at the same time (`MAX_CLIENTS` in `ossm/crates/web-telemetry`).
+- Up to 3 WebSocket clients at the same time (`MAX_CLIENTS` in `ossm/crates/web-telemetry`).
+  The server has 2 more connections, so the viewer still loads while they are connected.
+- The viewer files are sent compressed (gzip) with an `ETag`: a reload only checks whether
+  they changed.
 - Only clients with the access key can connect. Controlling also needs the control code.
 
 ## Security
@@ -120,7 +123,7 @@ Everything on the WebSocket is protected:
 | Someone reads the traffic (e.g. a shared network) | Every message is **encrypted** (ChaCha20-Poly1305). The key itself is never sent |
 | Someone changes or injects messages | Every message is **authenticated**; one that does not decrypt ends the connection |
 | Recorded traffic is replayed | Fresh random salts per connection, and a message counter per direction |
-| A viewer or app takes over the machine | Needs the **control code** as well, one controller at a time, stops when it goes quiet, see [Control](#control) |
+| A viewer or app takes over the machine | Needs the **control code** as well, one controller at a time, pauses when it goes quiet, see [Control](#control) |
 
 ### The Access Key
 
@@ -284,6 +287,7 @@ Sent once, right after connecting.
   "maxVelocity": 600.0,
   "maxAcceleration": 30000.0,
   "control": true,
+  "manual": true,
   "patterns": [{ "idx": 0, "name": "Simple Stroke", "description": "Simple in and out. Sensation does nothing." }]
 }
 ```
@@ -295,9 +299,11 @@ Sent once, right after connecting.
 | `minPosition`     | Lowest position in mm from home (fully retracted)             |
 | `maxPosition`     | Highest position in mm from home (fully extended)             |
 | `maxVelocity`     | mm/s                                                          |
+| `manual`          | `true` when the `move` command (manual control) is supported  |
 | `maxAcceleration` | mm/s²                                                         |
 | `control`         | Whether clients can take control with the control code        |
 | `patterns`        | All patterns. `idx` matches `pattern` in the `state` message  |
+| `lastPanic`       | Only after a crash: `message` (with the code location) and `backtrace` (return addresses; decode with `xtensa-esp32s3-elf-addr2line -e` and the firmware ELF) of the panic that restarted the machine |
 
 ### `motion`
 
@@ -352,9 +358,12 @@ changes (checked 10 times per second), and at least once per second.
 | `homing`      | Calibration: `not_homed`, `homing`, `homed` or `failed`. Positions are only meaningful while `homed`; switching the motor off (Stop) loses it, the next Play homes again |
 | `homingCount` | Successful homing runs since the start |
 | `homingMs`    | Duration of the last successful homing run (ms) |
+| `minPosition`, `maxPosition` | Only once homing measured the rail (both ends): the usable range in mm, 15 mm from each end. Replaces the range from `hello` |
 | `fault`       | `null`, or a fault that needs a restart: `motor_unresponsive`, `motor_power_cycle`, `board_setup` |
 | `torque`      | The motor's torque limit, 0..1 |
 | `uptime`      | Seconds since the machine started |
+| `heapFree`, `heapMin` | Free memory in bytes, now and the lowest since the start (when the platform reports it) |
+| `lastReset`   | Why the previous run ended: `reason` (`power on`, `panic`, `watchdog`, `brownout`, `software`, `usb`, `glitch`, `other`), and when known `uptime` (s) and `heapMin` of that run. A panic or a hang restarts the machine |
 | `clients`     | Connected WebSocket clients (at most 3) |
 | `control`     | `free`, `you` (this client controls) or `other` |
 
@@ -377,8 +386,9 @@ pattern and settings change the machine.
 
 - **One client** controls at a time; others get `busy`.
 - **Heartbeat**: the controlling client must send a message at least every 2 seconds (e.g.
-  `ping` every 500 ms). If it goes quiet, or disconnects, **the machine stops** and the client
-  loses control (`{"type":"control","state":"lost"}`).
+  `ping` every 500 ms). If it goes quiet, or disconnects, **the machine pauses** (it stops moving
+  but stays homed, so `resume` continues) and the client loses control
+  (`{"type":"control","state":"lost"}`). The viewer takes control back by itself.
 - Every wrong code waits 1 second; after 3 wrong codes the connection is closed.
 - Settings are limited to their ranges by the pattern engine, and the motion controller enforces
   the machine's motion limits, as for every remote.
@@ -393,6 +403,7 @@ pattern and settings change the machine.
 | `{"type":"ping"}` | Keeps control (any message does) |
 | `{"type":"play","pattern":7}` | Play a pattern (`idx` from `hello`), also to switch patterns |
 | `{"type":"pause"}`, `{"type":"resume"}`, `{"type":"stop"}` | |
+| `{"type":"move","position":0.42}` | Move to a position (fraction of the range, 0–1) and hold it: manual control. Stops a pattern; homes first if needed. Uses the current speed (at least 2% of the max velocity). A new position replaces the target of the move in progress right away, so the machine follows a drag smoothly (at most 10 updates per second are passed on). `play` returns to a pattern, `pause` stops following. The state then shows `"engine":"manual"` |
 | `{"type":"set","speed":0.5,"depth":0.8,"stroke":0.4,"sensation":-0.2}` | Any of these: speed, depth, stroke 0..1, sensation -1..1 (same as in `state`) |
 
 Without control, commands are answered with `{"type":"error","message":"not in control"}`.

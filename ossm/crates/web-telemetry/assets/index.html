@@ -107,7 +107,7 @@ aside h2.sub{font-size:13px;margin:0 0 8px}
     <div class="field"><div class="lbl"><span>Sensation</span><span id="sensationV"></span></div><input type="range" id="sensation" min="-100" max="100"></div>
     <hr>
     <div class="field"><div class="lbl"><span>Units</span><span></span></div>
-      <div class="seg full" id="unitSeg"><button data-v="rel" class="on">Relative</button><button data-v="abs">Absolute</button></div></div>
+      <div class="seg full" id="unitSeg"><button data-v="abs" class="on">mm</button><button data-v="rel">Relative</button></div></div>
     <hr>
     <div class="field"><div class="lbl"><span>Duration</span><span id="durationV"></span></div><input type="range" id="duration" min="2" max="60"></div>
     <hr>
@@ -119,6 +119,9 @@ aside h2.sub{font-size:13px;margin:0 0 8px}
       <span>Torque limit</span><span id="stTorque">–</span>
       <span>Position</span><span id="stPos">–</span>
       <span>Uptime</span><span id="stUptime">–</span>
+      <span>Last restart</span><span id="stReset">–</span>
+      <span>Free memory</span><span id="stHeap">–</span>
+      <span id="lblPanic" hidden>Last crash</span><span id="stPanic" hidden style="overflow-wrap:anywhere"></span>
       <span>Connected apps</span><span id="stClients">–</span>
       <span>Connection</span><span id="stSecure">–</span>
     </div>
@@ -144,17 +147,21 @@ import { startSession, decodeKey } from "./ossm-secure.js";
 // ---- State ----
 // Settings in slider units: depth/stroke/speed in %, sensation -100..100
 const DEFAULTS = {pattern: 0, depth: 75, stroke: 50, speed: 75, sensation: 0, duration: 20};
-const DELAY_MS = 80;        // live playback delay to smooth out WiFi jitter
+// Live playback runs this far behind the machine, to bridge WiFi jitter. It adapts to the
+// measured lateness of the samples, between these limits.
+const DELAY_MIN_MS = 60, DELAY_MAX_MS = 600;
+const LATE_WINDOW = 500;    // samples (5 s) for the lateness estimate
 const LIVE_WINDOW_S = 10;
 const $ = id => document.getElementById(id);
 const S = {
-  mode: "live", units: "rel", series: {p: true, v: false, a: false},
+  mode: "live", units: "abs", delay: 150, late: [], delayT: 0, series: {p: true, v: false, a: false},
   preview: {...DEFAULTS}, device: null, duration: DEFAULTS.duration,
   info: {minPosition: 10, maxPosition: 190, rateHz: 100, patterns: [{idx: 0, name: "Simple Stroke", description: ""}]},  live: [], offset: null, count: 0, rateT: performance.now(), connected: false,
-  expected: null, recorder: null, ws: null, control: false, code: null, pingTimer: null, lastSet: 0, playing: false, playT: 0, lastFrame: performance.now(),
+  expected: null, recorder: null, ws: null, control: false, code: null, lastPing: 0, authRetries: 0, notice: null, lastSet: 0, playing: false, playT: 0, lastFrame: performance.now(),
 };
 const span = () => S.info.maxPosition - S.info.minPosition;
 const settings = () => S.mode === "live" && S.device ? S.device : S.preview;
+try { const u = localStorage.getItem("ossm-units"); if (u === "abs" || u === "rel") S.units = u; } catch (e) {}
 
 // ---- Theme ----
 try { const t = localStorage.getItem("ossm-theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
@@ -219,12 +226,17 @@ function renderControls() {
   const meta = S.info.patterns.find(p => p.idx === pattern);
   $("patternDesc").textContent = meta ? meta.description : "";
   for (const k of SLIDERS) $(k).value = s[k];
-  $("depthV").textContent = `${s.depth}%`; $("strokeV").textContent = `${s.stroke}%`;
-  $("speedV").textContent = `${s.speed}%`; $("sensationV").textContent = (s.sensation / 100).toFixed(2);
+  // In mm: depth from the start of the travel, the stroke limited to the depth (as in the
+  // pattern engine), the velocity as the limit the patterns move within
+  const abs = S.units === "abs", mm = pct => `${Math.round(pct / 100 * span())} mm`;
+  $("depthV").textContent = abs ? `${mm(s.depth)} · ${s.depth}%` : `${s.depth}%`;
+  $("strokeV").textContent = abs ? `${mm(Math.min(s.stroke, s.depth))} · ${s.stroke}%` : `${s.stroke}%`;
+  $("speedV").textContent = abs && S.info.maxVelocity
+    ? `≤ ${Math.round(s.speed / 100 * S.info.maxVelocity)} mm/s · ${s.speed}%` : `${s.speed}%`; $("sensationV").textContent = (s.sensation / 100).toFixed(2);
   $("duration").value = S.duration; $("durationV").textContent = `${S.duration}s`;
   for (const el of [sel, ...SLIDERS.map($)]) el.disabled = live && !S.control;
   $("modeNote").textContent = live
-    ? (S.control ? "You control the machine. It stops when this page closes or loses the connection."
+    ? (S.notice ? S.notice + " " : "") + (S.control ? "You control the machine: drag the tip of the rod to move it. It pauses when this page closes or loses the connection."
       : S.device ? "Follows the machine. Change settings with your remote." : "Waiting for the machine…")
     : "Try settings without changing the machine.";
   $("ctrl").hidden = !(live && S.control);
@@ -245,7 +257,11 @@ $("modeSeg").onclick = e => {
   $("play").textContent = S.playing ? "❚❚ Pause" : "▷ Play";
   setSeg("modeSeg", v); renderControls(); recompute(true);
 };
-$("unitSeg").onclick = e => { const v = e.target.dataset.v; if (!v) return; S.units = v; setSeg("unitSeg", v); updateStats(); };
+$("unitSeg").onclick = e => {
+  const v = e.target.dataset.v; if (!v) return;
+  S.units = v; setSeg("unitSeg", v); updateStats(); renderControls();
+  try { localStorage.setItem("ossm-units", v); } catch (e) {}
+};
 $("pattern").onchange = e => {
   const idx = +e.target.value;
   if (S.mode === "live" && S.control && S.device) {
@@ -282,12 +298,25 @@ function sendSetting(k, value) {
     S.setTimer = null;
   }, 100);
 }
+// The machine stops if it does not hear from the controlling page for 2 s.
+// Browsers slow down timers in background tabs to once a minute, so the
+// heartbeat comes from a worker (not slowed down) and from incoming samples.
+const PING_MS = 500;
+let heartbeat = null;
+try {
+  heartbeat = new Worker(URL.createObjectURL(new Blob([`setInterval(() => postMessage(0), ${PING_MS})`])));
+  heartbeat.onmessage = () => ping();
+} catch (e) { setInterval(() => ping(), PING_MS); }
+function ping() {
+  if (!S.control || performance.now() - S.lastPing < PING_MS * 0.8) return;
+  S.lastPing = performance.now();
+  send({type: "ping"});
+}
 function setControl(on) {
   S.control = on;
   S.selected = null;
-  clearInterval(S.pingTimer);
-  // The machine stops if it does not hear from the controlling page for 2 s
-  if (on) S.pingTimer = setInterval(() => send({type: "ping"}), 500);
+  S.lastPing = 0;
+  if (on) ping();
   renderControls();
 }
 function authenticate() { if (S.code && S.info.control) send({type: "auth", code: S.code}); }
@@ -303,6 +332,8 @@ $("cStop").onclick = () => send({type: "stop"});
 // http://ossm.local/#key=<access key>&code=123456 (the part after # is never sent over the network)
 const hash = new URLSearchParams(location.hash.slice(1));
 if (hash.get("code")) S.code = hash.get("code");
+// Remembered once the machine accepted it, so a reload takes control again
+else { try { S.code = localStorage.getItem("ossm-code"); S.codeRemembered = !!S.code; } catch (e) {} }
 // Remembered once the machine accepted it
 S.keyText = hash.get("key") || "";
 if (!decodeKey(S.keyText)) { try { S.keyText = localStorage.getItem("ossm-key") || ""; } catch (e) {} }
@@ -332,7 +363,7 @@ function connect() {
   S.ws = ws; S.session = null;
   ws.onopen = () => setConn("● securing…", false);
   ws.onclose = ev => {
-    S.connected = false; S.offset = null; S.live = []; S.session = null; S.status = null;
+    S.connected = false; S.offset = null; S.live = []; S.late = []; S.session = null; S.status = null;
     if (S.control) setControl(false);
     renderStatus();
     if (ev.code === 4001) { try { if (localStorage.getItem("ossm-key") === S.keyText) localStorage.removeItem("ossm-key"); } catch (e) {} }
@@ -363,23 +394,45 @@ function handle(m) {
       S.connected = true; setConn("● connected", true);
       try { localStorage.setItem("ossm-key", S.keyText); } catch (e) {}
       S.info = m; $("stFw").textContent = `protocol ${m.protocol}`; renderControls(); recompute(true);
-      authenticate();
+      S.authRetries = 3; authenticate();
     } else if (m.type === "auth") {
-      if (m.ok) { setControl(true); }
-      else {
-        S.code = null; setControl(false);
-        alert({code: "Wrong control code.", busy: "Another page controls the machine.", disabled: "Control is disabled."}[m.reason] || "Control refused.");
+      if (m.ok) {
+        setControl(true);
+        try { localStorage.setItem("ossm-code", S.code); } catch (e) {}
+      } else if (m.reason === "busy" && S.authRetries > 0) {
+        // After a reconnect the old connection holds control until the machine notices it is gone (2 s)
+        S.authRetries--;
+        setTimeout(authenticate, 1500);
+      } else {
+        const quiet = S.codeRemembered && m.reason !== "code";
+        if (m.reason === "code") { try { localStorage.removeItem("ossm-code"); } catch (e) {} }
+        S.code = null; S.codeRemembered = false; setControl(false);
+        // A remembered code that meets another controlling page just leaves this one watching
+        if (!quiet) alert({code: "Wrong control code.", busy: "Another page controls the machine.", disabled: "Control is disabled."}[m.reason] || "Control refused.");
       }
     } else if (m.type === "control" && m.state === "lost") {
+      // The machine stopped: take control back so the buttons stay, but do not restart it
       setControl(false);
+      S.notice = `Paused at ${new Date().toLocaleTimeString()}: the machine did not hear from this page for 2 s. Press Resume to continue.`;
+      renderControls();
+      S.authRetries = 3; authenticate();
     } else if (m.type === "error") {
       console.warn("OSSM:", m.message);
     } else if (m.type === "status") {
-      S.status = m; renderStatus();
+      S.status = m;
+      // Homing measured the rail: its usable range replaces the one from hello
+      if (m.maxPosition > m.minPosition && (m.minPosition !== S.info.minPosition || m.maxPosition !== S.info.maxPosition)) {
+        S.info.minPosition = m.minPosition; S.info.maxPosition = m.maxPosition;
+        renderControls(); recompute(true);
+      }
+      renderStatus();
     } else if (m.type === "motion") {
+      ping();
       const now = performance.now(), dev = m.t / 1000;
       S.offset = S.offset === null ? now - dev : Math.min(S.offset + 0.001, now - dev);
       S.live.push({t: dev, p: m.position, v: m.velocity, a: m.acceleration});
+      S.late.push(now - S.offset - dev);
+      if (S.late.length > LATE_WINDOW) S.late.shift();
       while (S.live.length && S.live[0].t < dev - (LIVE_WINDOW_S + 1) * 1000) S.live.shift();
       S.count++;
       S.lastMotion = m;
@@ -392,6 +445,9 @@ function handle(m) {
         engine: m.engine,
       };
       if ((m.engine === "playing" || m.engine === "paused") && m.pattern === S.selected) S.selected = null;
+      if (m.engine !== "manual" && m.engine !== "homing" && !S.dragging) S.target = null;
+      // The machine runs again: the note about why it stopped is old news
+      if (S.notice && ["homing", "playing", "manual"].includes(m.engine)) { S.notice = null; renderControls(); }
       // While controlling, keep what was just set until the machine confirms it
       if (S.control && Date.now() - S.lastSet < 500) return;
       if (S.mode === "live") { renderControls(); recompute(); }
@@ -403,7 +459,7 @@ const FAULT = {motor_unresponsive: "Motor does not respond", motor_power_cycle: 
 function renderStatus() {
   const m = S.status, set = (id, text, cls = "") => { $(id).textContent = text; $(id).className = cls; };
   if (!m) {
-    for (const id of ["stMotor", "stHoming", "stFault", "stTorque", "stPos", "stUptime", "stClients"]) set(id, "–");
+    for (const id of ["stMotor", "stHoming", "stFault", "stTorque", "stPos", "stUptime", "stReset", "stHeap", "stClients"]) set(id, "–");
     set("stSecure", S.session ? "securing…" : "–");
     return;
   }
@@ -415,8 +471,16 @@ function renderStatus() {
   set("stTorque", `${Math.round(m.torque * 100)}%`);
   const lm = S.lastMotion;
   set("stPos", lm ? `${(lm.position - S.info.minPosition).toFixed(1)} mm` : "–");
-  const up = m.uptime;
-  set("stUptime", up >= 3600 ? `${Math.floor(up / 3600)} h ${Math.floor(up / 60) % 60} min` : `${Math.floor(up / 60)} min ${up % 60} s`);
+  const duration = s => s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor(s / 60) % 60} min` : `${Math.floor(s / 60)} min ${s % 60} s`;
+  set("stUptime", duration(m.uptime));
+  // Why the machine restarted last time; after a crash also how long it ran and how low memory got
+  const r = m.lastReset, crashed = r && ["panic", "watchdog", "brownout", "glitch"].includes(r.reason);
+  set("stReset", r ? r.reason + (r.uptime != null ? ` after ${duration(r.uptime)}` : "") + (crashed && r.heapMin != null ? ` · ${(r.heapMin / 1024).toFixed(1)} KB free at least` : "") : "–", crashed ? "warn" : "");
+  // The message of the panic that caused the last restart; the backtrace decodes with the firmware ELF
+  const p = S.info.lastPanic;
+  $("lblPanic").hidden = $("stPanic").hidden = !p;
+  if (p) { set("stPanic", p.message, "warn"); $("stPanic").title = `Backtrace: ${p.backtrace.join(" ")}`; }
+  set("stHeap", m.heapFree != null ? `${(m.heapFree / 1024).toFixed(1)} KB · lowest ${(m.heapMin / 1024).toFixed(1)} KB` : "–", m.heapMin != null && m.heapMin < 16384 ? "warn" : "");
   set("stClients", `${m.clients}${m.control === "other" ? " · another app controls" : ""}`);
   set("stSecure", "🔒 encrypted", "good");
 }
@@ -496,6 +560,7 @@ function drawMachine(pos, zone) {
   const bodyX = w - bodyW - 30, railL = 40, railR = bodyX;
   const scale = (railR - railL - 50) / span();           // px per mm
   const tipX = railR - 30 - (pos - S.info.minPosition) * scale;
+  S.geom = {railR, scale, cy, tipX};
   // stroke zone on the travel path
   if (zone) {
     const z0 = railR - 30 - (zone[0] - S.info.minPosition) * scale, z1 = railR - 30 - (zone[1] - S.info.minPosition) * scale;
@@ -530,7 +595,53 @@ function drawMachine(pos, zone) {
   // tip marker + value
   ctx.fillStyle = css("--fg"); ctx.textAlign = "center"; ctx.font = "600 12px system-ui";
   ctx.fillText(fmtPos(pos), tipX - 10, cy - 34);
+  // manual target while dragging or until the machine leaves manual control
+  if (S.target != null) {
+    const x = railR - 30 - (S.target - S.info.minPosition) * scale - 10;
+    ctx.strokeStyle = css("--accent"); ctx.lineWidth = 2; ctx.setLineDash([5, 4]);
+    ctx.beginPath(); ctx.moveTo(x, cy - 30); ctx.lineTo(x, cy + 30); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = css("--accent"); ctx.fillText(fmtPos(S.target), x, cy + 82);
+  }
 }
+
+// ---- Manual control: drag the tip of the rod ----
+const machineCanvas = $("machine");
+machineCanvas.style.touchAction = "none";
+const canDrag = () => S.mode === "live" && S.control && S.status && !S.status.fault;
+function pointerAt(ev) {
+  const r = machineCanvas.getBoundingClientRect();
+  return [ev.clientX - r.left, ev.clientY - r.top];
+}
+function nearTip(ev) {
+  if (!S.geom) return false;
+  const [x, y] = pointerAt(ev);
+  return Math.abs(x - (S.geom.tipX - 10)) < 40 && Math.abs(y - S.geom.cy) < 50;
+}
+function positionAt(ev) {
+  const [x] = pointerAt(ev), g = S.geom;
+  const p = S.info.minPosition + (g.railR - 30 - (x + 10)) / g.scale;
+  return Math.min(S.info.maxPosition, Math.max(S.info.minPosition, p));
+}
+let moveTimer = null;
+function sendMove(now) {
+  const go = () => { moveTimer = null; if (S.target != null) send({type: "move", position: (S.target - S.info.minPosition) / span()}); };
+  if (now) { clearTimeout(moveTimer); go(); }
+  else if (!moveTimer) moveTimer = setTimeout(go, 50); // at most 20 per second
+}
+machineCanvas.onpointerdown = ev => {
+  if (!canDrag() || !nearTip(ev)) return;
+  S.dragging = true; machineCanvas.setPointerCapture(ev.pointerId); machineCanvas.style.cursor = "grabbing";
+  S.target = positionAt(ev); sendMove(); ev.preventDefault();
+};
+machineCanvas.onpointermove = ev => {
+  if (S.dragging) { S.target = positionAt(ev); sendMove(); }
+  else machineCanvas.style.cursor = canDrag() && nearTip(ev) ? "grab" : "";
+};
+machineCanvas.onpointerup = machineCanvas.onpointercancel = () => {
+  if (!S.dragging) return;
+  S.dragging = false; machineCanvas.style.cursor = "grab";
+  sendMove(true); // the final position, without waiting
+};
 
 // Same as pattern-engine (pattern.rs): the shallowest point is depth − stroke,
 // with the stroke limited to the depth
@@ -541,17 +652,31 @@ function zoneOf(s) {
 }
 
 // ---- Main loop ----
+// Plays the live samples late enough that nearly all of them have arrived: the 99th
+// percentile of the recent lateness plus a margin. The delay grows quickly and shrinks
+// slowly; both change the playback speed a little instead of jumping.
+function adaptDelay(now, dt) {
+  if (now - S.delayT > 250 && S.late.length > 50) {
+    S.delayT = now;
+    const sorted = [...S.late].sort((a, b) => a - b);
+    S.delayTarget = Math.min(DELAY_MAX_MS, Math.max(DELAY_MIN_MS, sorted[Math.floor(sorted.length * 0.99)] + 25));
+  }
+  if (S.delayTarget === undefined) return;
+  const diff = S.delayTarget - S.delay, step = Math.min(dt, 100);
+  S.delay += diff > 0 ? Math.min(diff, step * 0.25) : Math.max(diff, -step * 0.03);
+}
 function frame() {
   requestAnimationFrame(frame);
   const now = performance.now(), dt = now - S.lastFrame;
   S.lastFrame = now;
-  if (now - S.rateT > 1000) { $("stRate").textContent = S.count; S.count = 0; S.rateT = now; }
+  if (now - S.rateT > 1000) { $("stRate").textContent = `${S.count} · ${Math.round(S.delay)} ms delay`; S.count = 0; S.rateT = now; }
   const e = S.expected;
   let pos = S.info.minPosition, cursor;
 
   if (S.mode === "live") {
     const L = S.live, n = L.length;
-    const devNow = S.offset === null ? null : now - S.offset - DELAY_MS;
+    adaptDelay(now, dt);
+    const devNow = S.offset === null ? null : now - S.offset - S.delay;
     if (devNow !== null && n) {
       pos = interp(devNow, i => L[i].t, i => L[i].p, n);
       const vel = interp(devNow, i => L[i].t, i => L[i].v, n);
@@ -563,7 +688,7 @@ function frame() {
       $("readout").textContent = "";
       drawChart($("liveChart"), 0, null, 0, LIVE_WINDOW_S * 1000, LIVE_WINDOW_S);
     }
-    const ENGINE = {playing: "● Playing", paused: "❚❚ Paused", ready: "Ready", homing: "Homing…", idle: "Idle"};
+    const ENGINE = {playing: "● Playing", paused: "❚❚ Paused", ready: "Ready", homing: "Homing…", idle: "Idle", manual: "✋ Manual"};
     $("machineState").textContent = !S.connected ? "Not connected" : S.device ? (ENGINE[S.device.engine] || S.device.engine) : "";
   } else if (e && e.n) {
     const total = e.t[e.n - 1];
@@ -578,6 +703,7 @@ function frame() {
   if (e) drawChart($("expChart"), e.n, i => ({t: e.t[i], p: e.p[i], v: e.v[i], a: e.a[i]}), 0, e.n ? e.t[e.n - 1] : 1, 0, cursor);
 }
 
+setSeg("unitSeg", S.units);
 renderControls();
 loadSim();
 connect();

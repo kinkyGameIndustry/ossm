@@ -101,8 +101,7 @@ esp-alloc = { version = "0.9.0" }
 esp-backtrace = { version = "0.18.1", features = [
     "println",
     "esp32s3",
-    "panic-handler",
-    "halt-cores",
+    # The panic handler is in src/diagnostics.rs: it keeps the message and restarts
 ] }
 esp-println = { version = "0.16.1", features = ["esp32s3", "log-04"] }
 

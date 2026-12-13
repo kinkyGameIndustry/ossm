@@ -506,6 +506,7 @@ fn state_to_json(state: EnginePhase, input: &PatternState) -> String<MAX_STATE_L
         EnginePhase::Ready => "ready",
         EnginePhase::Playing(_) => "playing",
         EnginePhase::Paused(_) => "paused",
+        EnginePhase::Manual => "manual",
     };
     let idx = match state {
         EnginePhase::Playing(i) | EnginePhase::Paused(i) => i,

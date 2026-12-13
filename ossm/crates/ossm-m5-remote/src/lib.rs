@@ -116,7 +116,7 @@ impl M5Packet {
             connected: true,
             target: M5_ID,
             speed: config.max_velocity_mm_s as f32,
-            depth: config.max_travel_mm as f32,
+            depth: travel_mm(&config) as f32,
             pattern: remote_idx as f32,
             ..Default::default()
         }
@@ -218,11 +218,11 @@ async fn receiver_task(
                 patterns.update(PatternUpdate::Speed(velocity));
             }
             M5Command::Depth => {
-                let depth = (packet.value as f64) / config.max_travel_mm;
+                let depth = (packet.value as f64) / travel_mm(&config);
                 patterns.update(PatternUpdate::Depth(depth));
             }
             M5Command::Stroke => {
-                let stroke = (packet.value as f64) / config.max_travel_mm;
+                let stroke = (packet.value as f64) / travel_mm(&config);
                 patterns.update(PatternUpdate::Stroke(stroke));
             }
             M5Command::Sensation => {
@@ -335,4 +335,9 @@ fn play_pattern(patterns: &PatternSender, engine_idx: usize) {
     CURRENT_PATTERN_IDX.store(engine_idx as u32, Ordering::Release);
     info!("Switching to pattern {}", pattern_list()[engine_idx].name);
     patterns.send(PatternEvent::Play(engine_idx));
+}
+
+/// The usable travel: measured during homing if the board can, else configured.
+fn travel_mm(config: &RemoteConfig) -> f64 {
+    ossm::range::measured().map_or(config.max_travel_mm, |(min, max)| max - min)
 }

@@ -1,6 +1,7 @@
 #![no_std]
 extern crate alloc;
 
+pub mod background;
 mod board;
 mod build_info;
 pub use build_info::BuildMeta;
@@ -14,6 +15,7 @@ mod motion;
 mod motor;
 mod observer;
 pub mod planner;
+pub mod range;
 mod receiver;
 mod sender;
 mod state;

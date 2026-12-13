@@ -17,7 +17,7 @@ pub fn hello(info: &MachineInfo, control: bool) -> String {
     let mut out = String::with_capacity(4096);
     let _ = write!(
         out,
-        r#"{{"type":"hello","protocol":{},"rateHz":{:.0},"minPosition":{:.1},"maxPosition":{:.1},"maxVelocity":{:.1},"maxAcceleration":{:.1},"control":{},"patterns":["#,
+        r#"{{"type":"hello","protocol":{},"rateHz":{:.0},"minPosition":{:.1},"maxPosition":{:.1},"maxVelocity":{:.1},"maxAcceleration":{:.1},"control":{},"manual":true,"acceleration":true,"patterns":["#,
         PROTOCOL_VERSION,
         1.0 / info.update_interval_secs,
         info.min_position_mm,
@@ -36,7 +36,21 @@ pub fn hello(info: &MachineInfo, control: bool) -> String {
         push_json_string(&mut out, pattern.description);
         out.push('}');
     }
-    out.push_str("]}");
+    out.push(']');
+    // After a crash: the message and backtrace of the panic, see `status.lastReset`
+    if let Some((message, backtrace)) = crate::diagnostics::last_reset().and_then(|last| last.panic) {
+        out.push_str(r#","lastPanic":{"message":"#);
+        push_json_string(&mut out, message);
+        out.push_str(r#","backtrace":["#);
+        for (idx, pc) in backtrace.iter().filter(|pc| **pc != 0).enumerate() {
+            if idx > 0 {
+                out.push(',');
+            }
+            let _ = write!(out, r#""0x{:08x}""#, pc);
+        }
+        out.push_str("]}");
+    }
+    out.push('}');
     out
 }
 
@@ -45,7 +59,7 @@ pub fn motion<const N: usize>(sample: &MotionSample, torque: f32, out: &mut heap
     out.clear();
     let _ = write!(
         out,
-        r#"{{"type":"motion","t":{},"phase":"{}","position":{:.2},"velocity":{:.1},"acceleration":{:.0},"target":{:.2},"torque":{:.2}}}"#,
+        r#"{{"type":"motion","t":{},"phase":"{}","position":{:.2},"velocity":{:.1},"acceleration":{:.0},"target":{:.2},"torque":{:.2},"w":{},"busy":{}}}"#,
         sample.timestamp_us,
         motion_phase(sample.phase),
         sample.position_mm,
@@ -53,6 +67,8 @@ pub fn motion<const N: usize>(sample: &MotionSample, torque: f32, out: &mut heap
         sample.acceleration_mm_s2,
         sample.target_mm,
         torque,
+        sample.wall_us,
+        sample.busy_us,
     );
 }
 
@@ -104,6 +120,31 @@ pub fn status<const N: usize>(status: &Status, out: &mut heapless::String<N>) {
         status.clients,
         status.control,
     );
+    // Once homing measured the rail, its usable range replaces the one from `hello`
+    if let Some((min, max)) = ossm::range::measured() {
+        out.pop();
+        let _ = write!(out, r#","minPosition":{:.1},"maxPosition":{:.1}}}"#, min, max);
+    }
+    if let Some((free, min)) = crate::diagnostics::heap() {
+        out.pop();
+        let _ = write!(out, r#","heapFree":{},"heapMin":{}}}"#, free, min);
+    }
+    if let Some((unused, size)) = crate::diagnostics::stack() {
+        out.pop();
+        let _ = write!(out, r#","stackUnused":{},"stackSize":{}}}"#, unused, size);
+    }
+    // Why the previous run ended, e.g. after a crash
+    if let Some(last) = crate::diagnostics::last_reset() {
+        out.pop();
+        let _ = write!(out, r#","lastReset":{{"reason":"{}""#, last.reason);
+        if let Some(uptime) = last.uptime_secs {
+            let _ = write!(out, r#","uptime":{}"#, uptime);
+        }
+        if let Some(heap_min) = last.heap_min {
+            let _ = write!(out, r#","heapMin":{}"#, heap_min);
+        }
+        let _ = out.push_str("}}");
+    }
 }
 
 pub fn state<const N: usize>(phase: EnginePhase, state: &PatternState, out: &mut heapless::String<N>) {
@@ -114,6 +155,7 @@ pub fn state<const N: usize>(phase: EnginePhase, state: &PatternState, out: &mut
         EnginePhase::Ready => ("ready", None),
         EnginePhase::Playing(idx) => ("playing", Some(idx)),
         EnginePhase::Paused(idx) => ("paused", Some(idx)),
+        EnginePhase::Manual => ("manual", None),
     };
     let _ = write!(out, r#"{{"type":"state","engine":"{}","pattern":"#, engine);
     let _ = match pattern {
