@@ -63,6 +63,19 @@ const MODE_UNAVAILABLE: u8 = 2;
 /// Whether remotes may change the WiFi settings right now.
 static SETUP_OPEN: AtomicBool = AtomicBool::new(false);
 
+/// The home WiFi settings came from a remote (Improv or the OSSM service)
+/// this run: once on that network, restart without Bluetooth, see
+/// [`restart_after_setup_task`].
+static REMOTE_SETUP: AtomicBool = AtomicBool::new(false);
+/// WiFi settings from a remote wait to be stored (not while moving).
+static SETTINGS_UNSAVED: AtomicBool = AtomicBool::new(false);
+static RESTART_AFTER_SETUP: embassy_sync::signal::Signal<
+    embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex,
+    (),
+> = embassy_sync::signal::Signal::new();
+/// Time for the remote to get the result (the page's address) first
+const RESTART_DELAY: Duration = Duration::from_secs(5);
+
 fn home_mode() -> bool {
     MODE.load(Ordering::Acquire) == MODE_HOME
 }
@@ -152,6 +165,7 @@ pub fn start(
     ));
     spawner.must_spawn(net_task(runner));
     spawner.must_spawn(status_task(stack));
+    spawner.must_spawn(restart_after_setup_task(motion.clone()));
     spawner.must_spawn(provisioning_window_task(motion.clone()));
     #[cfg(feature = "indicator-ws2812b")]
     spawner.must_spawn(led_hints_task(stack));
@@ -364,6 +378,7 @@ async fn wait_for_new_mode(
                 }
             }
         }
+        SETTINGS_UNSAVED.store(unsaved.is_some(), Ordering::Release);
 
         let request = if unsaved.is_some() {
             // Check again soon whether it can be stored
@@ -375,8 +390,21 @@ async fn wait_for_new_mode(
             provisioning::REQUEST.wait().await
         };
 
-        if &request != current {
-            *unsaved = Some(request.clone());
+        // The same network again while it is unreachable (e.g. Improv after
+        // the router came back): try it now instead of at the next retry
+        let retry = &request == current && MODE.load(Ordering::Acquire) == MODE_UNAVAILABLE;
+        if &request != current || retry {
+            let home = matches!(request, WifiMode::Home { .. });
+            if home {
+                // At once, so Improv does not take the old network's
+                // address for the new one's
+                provisioning::start_attempt();
+            }
+            REMOTE_SETUP.store(home, Ordering::Release);
+            if !retry {
+                *unsaved = Some(request.clone());
+                SETTINGS_UNSAVED.store(true, Ordering::Release);
+            }
             return request;
         }
     }
@@ -493,6 +521,31 @@ async fn provisioning_window_task(motion: MotionObserver) {
     }
 }
 
+/// After a remote set up the home WiFi over Bluetooth and the machine got on
+/// it: restarts, so the home WiFi is used without Bluetooth (which stays on
+/// until a restart and takes much of the heap). Waits until the motor is off,
+/// so it never interrupts homing or a session, and the settings are stored.
+#[embassy_executor::task]
+async fn restart_after_setup_task(motion: MotionObserver) {
+    RESTART_AFTER_SETUP.wait().await;
+    info!(
+        "Home WiFi set up over Bluetooth: restarting without Bluetooth in {}s (once the motor is off)",
+        RESTART_DELAY.as_secs()
+    );
+    Timer::after(RESTART_DELAY).await;
+    loop {
+        let motor_off = matches!(motion.state().phase, MotionPhase::Disabled);
+        if motor_off && home_mode() && !SETTINGS_UNSAVED.load(Ordering::Acquire) {
+            break;
+        }
+        Timer::after_millis(500).await;
+    }
+    info!("Restarting to turn Bluetooth off");
+    // Let the log line leave
+    Timer::after_millis(200).await;
+    esp_hal::system::software_reset()
+}
+
 /// Reports the IP address to remotes
 #[embassy_executor::task]
 async fn status_task(stack: Stack<'static>) {
@@ -503,6 +556,9 @@ async fn status_task(stack: Stack<'static>) {
                 let mut status: String<32> = String::new();
                 let _ = write!(status, "home:{}", config.address.address());
                 provisioning::set_status(&status);
+                if REMOTE_SETUP.swap(false, Ordering::AcqRel) && crate::radio::bluetooth_on() {
+                    RESTART_AFTER_SETUP.signal(());
+                }
             }
         }
         stack.wait_config_down().await;

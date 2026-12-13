@@ -12,7 +12,7 @@
 //! mode 0 = direct (no WiFi), 1 = home WiFi.
 
 use core::cell::RefCell;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
@@ -95,6 +95,23 @@ static STATUS: Mutex<CriticalSectionRawMutex, RefCell<String<MAX_STATUS_LENGTH>>
 /// Whether remotes may change the WiFi settings right now.
 pub fn set_allowed(allowed: bool) {
     ALLOWED.store(allowed, Ordering::Release);
+}
+
+pub(crate) fn allowed() -> bool {
+    ALLOWED.load(Ordering::Acquire)
+}
+
+static ATTEMPTS: AtomicU32 = AtomicU32::new(0);
+
+/// The firmware took new home WiFi settings and starts connecting: Improv
+/// then knows the `home:` status that follows is about those settings.
+pub fn start_attempt() {
+    ATTEMPTS.fetch_add(1, Ordering::AcqRel);
+    set_status("home:connecting");
+}
+
+pub(crate) fn attempts() -> u32 {
+    ATTEMPTS.load(Ordering::Acquire)
 }
 
 /// The connection status shown to remotes, e.g. `direct`, `home:connecting`

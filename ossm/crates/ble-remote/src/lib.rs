@@ -1,11 +1,15 @@
 #![no_std]
 
+#[cfg(test)]
+extern crate std;
+
 use core::{
     cell::Cell,
     fmt::Write,
     sync::atomic::{AtomicBool, Ordering},
 };
 
+pub mod improv;
 pub mod provisioning;
 
 pub const CONNECTIONS_MAX: usize = 1;
@@ -15,8 +19,12 @@ pub const MAX_STATE_LENGTH: usize = 128;
 pub const MAX_PATTERN_LENGTH: usize = 1024;
 
 use embassy_executor::Spawner;
-use embassy_futures::select::{Either, select};
-use embassy_time::{Duration, Ticker, Timer};
+use core::cell::RefCell;
+
+use embassy_futures::select::{Either, Either3, select, select3};
+use embassy_sync::blocking_mutex::raw::NoopRawMutex;
+use embassy_sync::signal::Signal;
+use embassy_time::{Duration, Instant, Ticker, Timer};
 use esp_radio::ble::controller::BleConnector;
 use heapless::String;
 use log::{debug, error, info, warn};
@@ -25,6 +33,7 @@ use pattern_engine::{
     pattern_list,
 };
 use static_cell::StaticCell;
+use trouble_host::att::{AttClient, AttReq};
 use trouble_host::prelude::*;
 
 const SERVICE_UUID: Uuid = uuid!("522b443a-4f53-534d-0001-420badbabe69");
@@ -38,6 +47,16 @@ const WIFI_STATUS_UUID: Uuid = uuid!("522b443a-4f53-534d-4010-420badbabe69");
 const CONTROL_CODE_UUID: Uuid = uuid!("522b443a-4f53-534d-4020-420badbabe69");
 const ACCESS_KEY_UUID: Uuid = uuid!("522b443a-4f53-534d-4030-420badbabe69");
 
+const IMPROV_SERVICE_UUID: Uuid = improv::SERVICE_UUID;
+const IMPROV_CURRENT_STATE_UUID: Uuid = improv::CURRENT_STATE_UUID;
+const IMPROV_ERROR_STATE_UUID: Uuid = improv::ERROR_STATE_UUID;
+const IMPROV_RPC_COMMAND_UUID: Uuid = improv::RPC_COMMAND_UUID;
+const IMPROV_RPC_RESULT_UUID: Uuid = improv::RPC_RESULT_UUID;
+const IMPROV_CAPABILITIES_UUID: Uuid = improv::CAPABILITIES_UUID;
+/// How long a WiFi connection attempt for an Improv client may take: the
+/// firmware gives up on a network after 30 s
+const IMPROV_CONNECT_TIMEOUT: Duration = Duration::from_secs(45);
+
 static CONNECTED: AtomicBool = AtomicBool::new(false);
 
 macro_rules! mk_static {
@@ -50,6 +69,27 @@ macro_rules! mk_static {
 #[gatt_server]
 struct Server {
     ossm_service: OssmService,
+    improv_service: ImprovService,
+}
+
+/// Improv Wi-Fi, for Home Assistant, see [`improv`].
+#[gatt_service(uuid = IMPROV_SERVICE_UUID)]
+struct ImprovService {
+    #[characteristic(uuid = IMPROV_CURRENT_STATE_UUID, read, notify)]
+    current_state: u8,
+
+    #[characteristic(uuid = IMPROV_ERROR_STATE_UUID, read, notify)]
+    error_state: u8,
+
+    /// Packets may come in several writes, see `improv::Assembler`
+    #[characteristic(uuid = IMPROV_RPC_COMMAND_UUID, write)]
+    rpc_command: heapless::Vec<u8, 128>,
+
+    #[characteristic(uuid = IMPROV_RPC_RESULT_UUID, read, notify)]
+    rpc_result: heapless::Vec<u8, { improv::MAX_RESULT_LENGTH }>,
+
+    #[characteristic(uuid = IMPROV_CAPABILITIES_UUID, read)]
+    capabilities: u8,
 }
 
 #[gatt_service(uuid = SERVICE_UUID)]
@@ -124,12 +164,29 @@ type BleStack = trouble_host::Stack<
     DefaultPacketPool,
 >;
 
+/// Bumped whenever the GATT services change. Without a Service Changed
+/// characteristic (trouble-host has none) clients may keep the services they
+/// found at an address forever, so each layout gets its own address.
+const GATT_LAYOUT: u8 = 2;
+
+/// A random static address that stays the same for this chip (`mac`) and
+/// GATT layout.
+fn stable_address(mac: [u8; 6]) -> Address {
+    // Least significant byte first; a static address has the top two bits set
+    let mut address = [mac[5], mac[4], mac[3], mac[2], mac[1], mac[0]];
+    address[0] ^= GATT_LAYOUT;
+    address[5] |= 0xC0;
+    Address::random(address)
+}
+
+/// `mac`: the chip's MAC address, see [`stable_address`].
 pub fn start(
     spawner: &Spawner,
     connector: BleConnector<'static>,
     patterns: &'static PatternSender,
+    mac: [u8; 6],
 ) {
-    start_with(spawner, connector, patterns, |stack| stack);
+    start_with(spawner, connector, patterns, mac, |stack| stack);
 }
 
 /// Like [`start`], and lets paired remotes change the WiFi settings, see
@@ -140,9 +197,10 @@ pub fn start_with_provisioning<R: rand_core::RngCore + rand_core::CryptoRng>(
     spawner: &Spawner,
     connector: BleConnector<'static>,
     patterns: &'static PatternSender,
+    mac: [u8; 6],
     rng: &mut R,
 ) {
-    start_with(spawner, connector, patterns, |stack| {
+    start_with(spawner, connector, patterns, mac, |stack| {
         // "Just works" LE Secure Connections pairing: encrypts the link
         // against eavesdropping. The remote has no way to show or enter a code.
         stack
@@ -155,6 +213,7 @@ fn start_with(
     spawner: &Spawner,
     connector: BleConnector<'static>,
     patterns: &'static PatternSender,
+    mac: [u8; 6],
     configure: impl FnOnce(BleStack) -> BleStack,
 ) {
     let bt_controller: ExternalController<_, 20> = ExternalController::new(connector);
@@ -162,7 +221,7 @@ fn start_with(
     let resources = mk_static!(HostResources<DefaultPacketPool, CONNECTIONS_MAX, L2CAP_CHANNELS_MAX>, HostResources::new());
     let stack = mk_static!(
         BleStack,
-        configure(trouble_host::new(bt_controller, resources))
+        configure(trouble_host::new(bt_controller, resources).set_random_address(stable_address(mac)))
     );
 
     let Host {
@@ -197,7 +256,7 @@ pub async fn ble_events_task(
     .unwrap();
 
     loop {
-        match advertise("OSSM-rs", &mut peripheral).await {
+        match advertise_improv_state(&mut peripheral).await {
             Ok(connection) => {
                 CONNECTED.store(true, Ordering::Release);
                 info!("BLE Connected");
@@ -245,22 +304,43 @@ pub async fn ble_events_task(
                     .with_attribute_server(&server)
                     .expect("Could not transform connection into GATT connection");
 
+                // Improv starts from the machine's WiFi state
+                let _ = server.set(&server.improv_service.current_state, &improv_state());
+                let _ = server.set(&server.improv_service.error_state, &improv::ERROR_NONE);
+                let _ = server.set(&server.improv_service.capabilities, &improv::CAPABILITIES);
+                let _ = server.set(&server.improv_service.rpc_result, &heapless::Vec::new());
+
                 // Only sessions that controlled the machine stop it when they
                 // end, so e.g. a remote changing the WiFi settings does not.
                 let controlled = Cell::new(false);
-                let events = gatt_events_task(&server, &gatt_connection, patterns, &controlled);
+                let improv_assembler = RefCell::new(improv::Assembler::default());
+                let improv_connecting: Signal<NoopRawMutex, u32> = Signal::new();
+                let events = gatt_events_task(
+                    &server,
+                    &gatt_connection,
+                    patterns,
+                    &controlled,
+                    &improv_assembler,
+                    &improv_connecting,
+                );
                 let notify = state_notifications(&server, &gatt_connection, patterns);
+                let improv = improv_progress(&server, &gatt_connection, &improv_connecting);
 
-                match select(events, notify).await {
-                    Either::First(res) => {
+                match select3(events, notify, improv).await {
+                    Either3::First(res) => {
                         if let Err(err) = res {
                             error!("[gatt] error in events task: {:?}", err);
                         }
                     }
-                    Either::Second(res) => match res {
+                    Either3::Second(res) => match res {
                         Ok(()) => info!("[gatt] notify task ended cleanly"),
                         Err(err) => error!("[gatt] error in notify task: {:?}", err),
                     },
+                    Either3::Third(res) => {
+                        if let Err(err) = res {
+                            error!("[improv] error: {:?}", err);
+                        }
+                    }
                 }
 
                 if controlled.get() {
@@ -293,11 +373,61 @@ async fn gatt_events_task<P: PacketPool>(
     connection: &GattConnection<'_, '_, P>,
     patterns: &'static PatternSender,
     controlled: &Cell<bool>,
+    improv_assembler: &RefCell<improv::Assembler>,
+    improv_connecting: &Signal<NoopRawMutex, u32>,
 ) -> Result<(), Error> {
+    let rpc_command = server.improv_service.rpc_command.handle;
+    let mut last_improv_write = Instant::now();
     let reason = loop {
         match connection.next().await {
             GattConnectionEvent::Disconnected { reason } => break reason,
             GattConnectionEvent::Gatt { event } => {
+                // Improv: a write to the RPC command (no pairing: Improv can
+                // only change the WiFi settings, and only while allowed)
+                let improv_write = match &event {
+                    GattEvent::Write(write_event) if write_event.handle() == rpc_command => {
+                        let mut assembler = improv_assembler.borrow_mut();
+                        // A packet's parts come right after each other
+                        if last_improv_write.elapsed() > Duration::from_secs(3) {
+                            assembler.clear();
+                        }
+                        last_improv_write = Instant::now();
+                        Some(assembler.push(write_event.data()))
+                    }
+                    // A long write (the stack stores its parts itself)
+                    GattEvent::Other(other) => match other.payload().incoming() {
+                        AttClient::Request(AttReq::PrepareWrite {
+                            handle,
+                            offset,
+                            value,
+                        }) if handle == rpc_command => {
+                            improv_assembler.borrow_mut().prepare(offset, value);
+                            None
+                        }
+                        AttClient::Request(AttReq::ExecuteWrite { flags }) => {
+                            Some(improv_assembler.borrow_mut().execute(flags == 1))
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(received) = improv_write {
+                    match event.accept() {
+                        Ok(reply) => reply.send().await,
+                        Err(e) => error!("[gatt] error sending response: {:?}", e),
+                    }
+                    handle_improv(server, connection, received, improv_connecting).await?;
+                    continue;
+                }
+                // Improv state reads follow the machine's WiFi state
+                if let GattEvent::Read(read) = &event {
+                    if read.handle() == server.improv_service.current_state.handle {
+                        let current: u8 = server.get(&server.improv_service.current_state)?;
+                        if current != improv::STATE_PROVISIONING {
+                            server.set(&server.improv_service.current_state, &improv_state())?;
+                        }
+                    }
+                }
                 // WiFi settings are validated before accepting, so a rejected
                 // write is never stored
                 let wifi_verdict = match &event {
@@ -432,31 +562,228 @@ async fn gatt_events_task<P: PacketPool>(
     Ok(())
 }
 
+/// The Improv state that follows from the machine's WiFi state.
+fn improv_state() -> u8 {
+    improv::state_for(&provisioning::status(), provisioning::allowed())
+}
+
+/// Room for a notification's value on `connection`.
+fn notify_room<P: PacketPool>(connection: &GattConnection<'_, '_, P>) -> usize {
+    (connection.raw().att_mtu() as usize).saturating_sub(3)
+}
+
+/// Acts on a write to the Improv RPC command.
+async fn handle_improv<P: PacketPool>(
+    server: &Server<'_>,
+    connection: &GattConnection<'_, '_, P>,
+    received: improv::Received,
+    improv_connecting: &Signal<NoopRawMutex, u32>,
+) -> Result<(), Error> {
+    let improv_service = &server.improv_service;
+    match received {
+        improv::Received::Incomplete => {}
+        improv::Received::Error(code) => {
+            warn!("[improv] error {}", code);
+            improv_service.error_state.notify(connection, &code).await?;
+        }
+        improv::Received::Command(improv::Rpc::DeviceInfo) => {
+            let result = improv::device_info_result();
+            if result.len() > notify_room(connection) {
+                // Clients read each notification as a whole result
+                warn!("[improv] device info does not fit MTU {}", connection.raw().att_mtu());
+                improv_service
+                    .error_state
+                    .notify(connection, &improv::ERROR_UNKNOWN_RPC)
+                    .await?;
+                return Ok(());
+            }
+            improv_service.error_state.notify(connection, &improv::ERROR_NONE).await?;
+            improv_service.rpc_result.notify(connection, &result).await?;
+        }
+        improv::Received::Command(improv::Rpc::WifiSettings(mode)) => {
+            let current: u8 = server.get(&improv_service.current_state)?;
+            if current == improv::STATE_PROVISIONING {
+                warn!("[improv] WiFi settings while still connecting: ignored");
+                return Ok(());
+            }
+            if !provisioning::allowed() {
+                warn!("[improv] WiFi settings while not allowed");
+                improv_service
+                    .error_state
+                    .notify(connection, &improv::ERROR_NOT_AUTHORIZED)
+                    .await?;
+                improv_service.current_state.notify(connection, &improv_state()).await?;
+                return Ok(());
+            }
+            info!("[improv] Received WiFi settings");
+            improv_service.error_state.notify(connection, &improv::ERROR_NONE).await?;
+            improv_service
+                .current_state
+                .notify(connection, &improv::STATE_PROVISIONING)
+                .await?;
+            // The machine may have started moving meanwhile
+            if !provisioning::allowed() {
+                warn!("[improv] WiFi settings no longer allowed");
+                improv_service
+                    .error_state
+                    .notify(connection, &improv::ERROR_NOT_AUTHORIZED)
+                    .await?;
+                improv_service.current_state.notify(connection, &improv_state()).await?;
+                return Ok(());
+            }
+            improv_connecting.signal(provisioning::attempts());
+            provisioning::REQUEST.signal(mode);
+        }
+    }
+    Ok(())
+}
+
+/// Keeps a connected Improv client's state up to date, and after it sent WiFi
+/// settings reports whether the machine got on that network (with its
+/// address as the page to continue at), or not.
+async fn improv_progress<P: PacketPool>(
+    server: &Server<'_>,
+    connection: &GattConnection<'_, '_, P>,
+    improv_connecting: &Signal<NoopRawMutex, u32>,
+) -> Result<(), Error> {
+    let improv_service = &server.improv_service;
+    let mut shown: u8 = server.get(&improv_service.current_state)?;
+    loop {
+        match select(improv_connecting.wait(), Timer::after_millis(500)).await {
+            Either::First(attempts_before) => {
+                shown = improv_outcome(server, connection, attempts_before).await?;
+            }
+            Either::Second(()) => {
+                let state = improv_state();
+                if state != shown {
+                    improv_service.current_state.notify(connection, &state).await?;
+                    shown = state;
+                }
+            }
+        }
+    }
+}
+
+/// Waits for the outcome of the WiFi settings just sent; returns the state
+/// shown after it.
+async fn improv_outcome<P: PacketPool>(
+    server: &Server<'_>,
+    connection: &GattConnection<'_, '_, P>,
+    attempts_before: u32,
+) -> Result<u8, Error> {
+    let improv_service = &server.improv_service;
+    let started = Instant::now();
+    loop {
+        Timer::after_millis(250).await;
+        let status = provisioning::status();
+        // Settings equal to the working ones start no attempt: the machine
+        // is on that network already
+        let new_attempt = provisioning::attempts() != attempts_before;
+        if let Some(ip) = improv::ip_from_status(&status) {
+            if new_attempt || started.elapsed() >= Duration::from_secs(2) {
+                let mut url: String<40> = String::new();
+                let _ = write!(url, "http://{}/", ip);
+                info!("[improv] Connected, continue at {}", url);
+                let mut result = improv::provisioned_result(&url);
+                if result.len() > notify_room(connection) {
+                    warn!("[improv] address does not fit MTU {}", connection.raw().att_mtu());
+                    result = improv::provisioned_result_without_url();
+                }
+                improv_service.rpc_result.notify(connection, &result).await?;
+                improv_service
+                    .current_state
+                    .notify(connection, &improv::STATE_PROVISIONED)
+                    .await?;
+                return Ok(improv::STATE_PROVISIONED);
+            }
+        }
+        let failed = new_attempt && status.as_str() == "home:unavailable";
+        if failed || started.elapsed() >= IMPROV_CONNECT_TIMEOUT {
+            warn!("[improv] Could not connect");
+            improv_service
+                .error_state
+                .notify(connection, &improv::ERROR_UNABLE_TO_CONNECT)
+                .await?;
+            let state = improv_state();
+            improv_service.current_state.notify(connection, &state).await?;
+            return Ok(state);
+        }
+    }
+}
+
+/// Advertises until a remote connects, again whenever the Improv state
+/// changes (Improv clients read it from the advertisement).
+async fn advertise_improv_state<'values, C: Controller>(
+    peripheral: &mut Peripheral<'values, C, DefaultPacketPool>,
+) -> Result<Connection<'values, DefaultPacketPool>, BleHostError<C::Error>> {
+    loop {
+        let state = improv_state();
+        let changed = async {
+            loop {
+                Timer::after_millis(500).await;
+                if cfg!(feature = "provisioning") && improv_state() != state {
+                    break;
+                }
+            }
+        };
+        match select(advertise("OSSM-rs", &mut *peripheral, state), changed).await {
+            Either::First(result) => return result,
+            Either::Second(()) => info!("[improv] state {}: advertising it", improv_state()),
+        }
+    }
+}
+
 /// Create an advertiser to use to connect to a BLE Central, and wait for it to connect.
 async fn advertise<'values, 'server, C: Controller>(
     name: &'values str,
     peripheral: &mut Peripheral<'values, C, DefaultPacketPool>,
+    improv_state: u8,
 ) -> Result<Connection<'values, DefaultPacketPool>, BleHostError<C::Error>> {
     let uuid: [u8; 16] = SERVICE_UUID
         .as_raw()
         .try_into()
         .expect("Service UUID incorrect");
 
+    let improv_uuid: [u8; 16] = IMPROV_SERVICE_UUID
+        .as_raw()
+        .try_into()
+        .expect("Improv service UUID incorrect");
+    let improv_data = improv::service_data(improv_state);
+
+    // Improv needs its service UUID and service data together in the primary
+    // advertisement (31 bytes, exactly full); the OSSM service and the name
+    // go in the scan response, which remotes get as they scan actively.
+    // Without WiFi settings from remotes (`provisioning`) there is no Improv.
+    let flags = AdStructure::Flags(LE_GENERAL_DISCOVERABLE | BR_EDR_NOT_SUPPORTED);
+    let improv_structures = [
+        flags,
+        AdStructure::ServiceUuids128(&[improv_uuid]),
+        AdStructure::ServiceData16 {
+            uuid: improv::SERVICE_DATA_UUID,
+            data: &improv_data,
+        },
+    ];
+    let structures: &[AdStructure] = if cfg!(feature = "provisioning") {
+        &improv_structures
+    } else {
+        &improv_structures[..1]
+    };
     let mut advertiser_data = [0; 31];
-    let len = AdStructure::encode_slice(
+    let len = AdStructure::encode_slice(structures, &mut advertiser_data[..])?;
+    let mut scan_data = [0; 31];
+    let scan_len = AdStructure::encode_slice(
         &[
-            AdStructure::Flags(LE_GENERAL_DISCOVERABLE | BR_EDR_NOT_SUPPORTED),
             AdStructure::ServiceUuids128(&[uuid]),
             AdStructure::CompleteLocalName(name.as_bytes()),
         ],
-        &mut advertiser_data[..],
+        &mut scan_data[..],
     )?;
     let advertiser = peripheral
         .advertise(
             &Default::default(),
             Advertisement::ConnectableScannableUndirected {
                 adv_data: &advertiser_data[..len],
-                scan_data: &[],
+                scan_data: &scan_data[..scan_len],
             },
         )
         .await?;
