@@ -63,6 +63,11 @@ pub enum PatternEvent {
     Resume,
     Stop,
     Home,
+    /// Follow the manual target (see [`PatternSender::move_to`](crate::PatternSender::move_to)).
+    Manual,
 }
 
 pub type SharedPatternState = Watch<CriticalSectionRawMutex, PatternState, 1>;
+
+/// Where manual control wants the machine, as a fraction of its range.
+pub type SharedManualTarget = Watch<CriticalSectionRawMutex, f64, 1>;

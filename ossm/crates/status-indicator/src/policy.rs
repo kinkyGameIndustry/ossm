@@ -79,7 +79,8 @@ pub fn select(engine: EnginePhase, motion: MotionPhase) -> Status {
         (_, MotionPhase::Stopping) => Status::Stopping,
         (_, MotionPhase::Moving) | (EnginePhase::Playing(_), _) => Status::Playing,
         (EnginePhase::Paused(_), _) | (_, MotionPhase::Paused) => Status::Paused,
-        (EnginePhase::Ready, _) => Status::Ready,
+        // Manual control holding a position looks like ready, moving like playing
+        (EnginePhase::Ready | EnginePhase::Manual, _) => Status::Ready,
         (EnginePhase::Idle, MotionPhase::Ready) => Status::Idle,
     }
 }

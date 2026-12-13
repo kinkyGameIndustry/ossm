@@ -15,11 +15,13 @@ use ble_remote::provisioning::{self, WifiMode};
 use embassy_executor::Spawner;
 use embassy_futures::select::{Either, select};
 use embassy_net::{DhcpConfig, Runner, Stack, StackResources};
-use embassy_time::{Duration, Instant, Timer};
+use embassy_time::{Duration, Instant, TimeoutError, Timer, with_timeout};
 use esp_hal::rng::{Rng, Trng};
 use esp_radio::esp_now::EspNowManager;
+use esp_radio::wifi::event::{EventExt, StaDisconnected};
 use esp_radio::wifi::{
-    AuthMethod, ClientConfig, ModeConfig, WifiController, WifiDevice, WifiEvent, WifiStaState,
+    AuthMethod, ClientConfig, ModeConfig, PowerSaveMode, ScanConfig, WifiController, WifiDevice,
+    WifiEvent, WifiStaState,
 };
 use heapless::String;
 use log::{error, info, warn};
@@ -40,6 +42,10 @@ const DIRECT_CHANNEL: u8 = 1;
 /// How long to try joining the home WiFi before falling back to direct mode.
 /// Trying keeps the radio hopping channels, which interrupts ESP-NOW.
 const HOME_WIFI_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long one connection attempt may take.
+const CONNECT_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long the scan for the home WiFi may take.
+const SCAN_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Sockets for the telemetry server plus one for DHCP.
 const SOCKETS: usize = web_telemetry::SOCKETS + 1;
@@ -149,7 +155,7 @@ pub fn start(
     spawner.must_spawn(led_hints_task(stack));
 
     // New at every start; paired remotes read it over BLE (e.g. as a QR code)
-    let code = control_code(&rng);
+    let code = fixed_control_code().unwrap_or_else(|| control_code(&rng));
     if let Ok(text) = core::str::from_utf8(&code) {
         provisioning::set_control_code(text);
     }
@@ -157,6 +163,9 @@ pub fn start(
     provisioning::set_access_key(&key_text);
     // Whoever reads the serial log has the machine at hand anyway
     info!("WebSocket access key: {}", key_text.as_str());
+    if let Ok(text) = core::str::from_utf8(&code) {
+        info!("Control code: {}", text);
+    }
 
     let security = Security {
         key,
@@ -222,6 +231,13 @@ async fn connection_task(
     store: &'static mut Option<WifiStore>,
 ) {
     let mut unsaved: Option<WifiMode> = None;
+    log_disconnect_reasons();
+    // The driver's default modem sleep only wakes at the router's beacons
+    // (about every 100 ms): replies, and with them the live telemetry, then
+    // arrive in bursts.
+    if let Err(err) = controller.set_power_saving(PowerSaveMode::None) {
+        warn!("Could not turn off WiFi power saving: {:?}", err);
+    }
 
     loop {
         let next = match &mode {
@@ -319,6 +335,9 @@ async fn wait_for_new_mode(
 async fn stay_connected(controller: &mut WifiController<'static>, ssid: &str) {
     let give_up_at = Instant::now() + HOME_WIFI_TIMEOUT;
     let mut connected_once = false;
+
+    log_access_points(controller, ssid).await;
+
     loop {
         if !connected_once && Instant::now() >= give_up_at {
             return;
@@ -332,17 +351,58 @@ async fn stay_connected(controller: &mut WifiController<'static>, ssid: &str) {
         }
 
         info!("Connecting to WiFi '{}'", ssid);
-        match controller.connect_async().await {
-            Ok(()) => {
+        // `connect_async` waits for a connected or disconnected event, which
+        // never comes if the driver rejects the attempt: limit the wait so the
+        // fallback to direct mode still happens.
+        match with_timeout(CONNECT_ATTEMPT_TIMEOUT, controller.connect_async()).await {
+            Ok(Ok(())) => {
                 info!("WiFi connected");
                 connected_once = true;
             }
-            Err(err) => {
+            Ok(Err(err)) => {
                 error!("Failed to connect to WiFi: {:?}", err);
                 Timer::after(Duration::from_millis(5000)).await;
             }
+            Err(TimeoutError) => {
+                error!(
+                    "No answer from the WiFi driver within {}s, trying again",
+                    CONNECT_ATTEMPT_TIMEOUT.as_secs()
+                );
+                let _ = controller.disconnect();
+                Timer::after(Duration::from_millis(1000)).await;
+            }
         }
     }
+}
+
+/// Logs the access points with this SSID, so a log shows whether the network
+/// is in range and which channel and security it uses.
+async fn log_access_points(controller: &mut WifiController<'static>, ssid: &str) {
+    let config = ScanConfig::default().with_ssid(ssid);
+    match with_timeout(SCAN_TIMEOUT, controller.scan_with_config_async(config)).await {
+        Ok(Ok(found)) if found.is_empty() => warn!(
+            "WiFi '{}' not found (it must be a 2.4 GHz network in range)",
+            ssid
+        ),
+        Ok(Ok(found)) => {
+            for ap in found.iter() {
+                info!(
+                    "Found WiFi '{}' on channel {}, signal {} dBm, security {:?}",
+                    ap.ssid, ap.channel, ap.signal_strength, ap.auth_method
+                );
+            }
+        }
+        Ok(Err(err)) => warn!("WiFi scan failed: {:?}", err),
+        Err(TimeoutError) => warn!("WiFi scan did not finish"),
+    }
+}
+
+/// Logs why the station lost or could not make a connection (ESP-IDF
+/// `wifi_err_reason_t`, e.g. 15 = wrong password, 201 = network not found).
+fn log_disconnect_reasons() {
+    StaDisconnected::update_handler(|event| {
+        warn!("WiFi disconnect reason {}", event.reason());
+    });
 }
 
 fn is_moving(motion: &MotionObserver) -> bool {
@@ -423,6 +483,19 @@ async fn net_task(mut runner: Runner<'static, WifiDevice<'static>>) {
 }
 
 /// A random 6 digit code that unlocks control over the WebSocket.
+/// A fixed control code from `OSSM_CONTROL_CODE` (6 digits) at build time,
+/// for machines whose serial log and Bluetooth are out of reach.
+fn fixed_control_code() -> Option<web_telemetry::ControlCode> {
+    let text = option_env!("OSSM_CONTROL_CODE")?;
+    match <web_telemetry::ControlCode>::try_from(text.as_bytes()) {
+        Ok(code) if code.iter().all(u8::is_ascii_digit) => Some(code),
+        _ => {
+            error!("OSSM_CONTROL_CODE is not 6 digits, using a random code");
+            None
+        }
+    }
+}
+
 fn control_code(rng: &Rng) -> web_telemetry::ControlCode {
     // Rejection sampling, so every code is equally likely
     let value = loop {

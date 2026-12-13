@@ -50,7 +50,21 @@ impl PatternSender {
         });
     }
 
-    /// Current engine phase (idle, homing, playing, paused, ready).
+    /// Move to `position` (a fraction of the machine range) and hold it
+    /// there: the engine switches to manual control, stopping a pattern. From
+    /// idle the machine homes first. The move uses the current speed, at
+    /// least [`MANUAL_MIN_SPEED`](crate::MANUAL_MIN_SPEED).
+    pub fn move_to(&self, position: f64) {
+        if !position.is_finite() {
+            return;
+        }
+        self.engine.manual.sender().send(position.clamp(0.0, 1.0));
+        if self.phase() != EnginePhase::Manual {
+            self.send(PatternEvent::Manual);
+        }
+    }
+
+    /// Current engine phase (idle, homing, playing, paused, ready, manual).
     ///
     /// `PatternSender` carries [`PatternObserver`](crate::PatternObserver)'s
     /// read capability so command-issuing code can plan against current

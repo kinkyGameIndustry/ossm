@@ -11,7 +11,7 @@ edition = "2024"
 esp32 = ["esp-hal/esp32", "esp-hal-smartled?/esp32"]
 esp32s3 = ["esp-hal/esp32s3", "esp-hal-smartled?/esp32s3"]
 
-motor-rs485 = ["dep:m57aim-motor", "dep:rs485-board"]
+motor-rs485 = ["dep:m57aim-motor", "dep:rs485-board", "dep:embedded-hal-async"]
 motor-stepdir = ["dep:m57aim-motor", "dep:stepdir-board", "dep:embedded-hal-async", "dep:nb"]
 motor-sim = ["dep:sim-motor", "dep:sim-board"]
 indicator-ws2812b = [

@@ -45,6 +45,22 @@ impl<M: Rs485Motor + SelfHoming> Board for Rs485Board<M> {
         self.motor.home().await.map_err(BoardError::Motor)
     }
 
+    async fn measure_travel_mm(
+        &mut self,
+        max_travel_mm: f64,
+        return_to_mm: f64,
+    ) -> Result<Option<f64>, Self::Error> {
+        let steps_per_rev = self.motor.steps_per_rev();
+        let target = self.mechanical.mm_to_steps(max_travel_mm, steps_per_rev);
+        let return_to = self.mechanical.mm_to_steps(return_to_mm, steps_per_rev);
+        let far_end = self
+            .motor
+            .find_far_end(target, return_to)
+            .await
+            .map_err(BoardError::Motor)?;
+        Ok(far_end.map(|steps| self.mechanical.steps_to_mm(steps, steps_per_rev)))
+    }
+
     async fn set_position(&mut self, position_mm: f64) -> Result<(), Self::Error> {
         let steps = self
             .mechanical

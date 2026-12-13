@@ -4,7 +4,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
 use embassy_sync::pubsub::PubSubChannel;
 
-use crate::input::{PatternEvent, PatternState, SharedPatternState};
+use crate::input::{PatternEvent, PatternState, SharedManualTarget, SharedPatternState};
 use crate::observer::PatternObserver;
 use crate::runner::PatternRunner;
 use crate::sender::PatternSender;
@@ -19,6 +19,8 @@ pub enum EnginePhase {
     Ready,
     Playing(usize),
     Paused(usize),
+    /// Following a target position, e.g. dragged in the viewer.
+    Manual,
 }
 
 impl EnginePhase {
@@ -27,12 +29,14 @@ impl EnginePhase {
     const TAG_PLAYING: u8 = 2;
     const TAG_PAUSED: u8 = 3;
     const TAG_READY: u8 = 4;
+    const TAG_MANUAL: u8 = 5;
 
     pub(crate) const fn encode(self) -> u16 {
         match self {
             Self::Idle => (Self::TAG_IDLE as u16) << 8,
             Self::Homing => (Self::TAG_HOMING as u16) << 8,
             Self::Ready => (Self::TAG_READY as u16) << 8,
+            Self::Manual => (Self::TAG_MANUAL as u16) << 8,
             Self::Playing(idx) => ((Self::TAG_PLAYING as u16) << 8) | idx as u16,
             Self::Paused(idx) => ((Self::TAG_PAUSED as u16) << 8) | idx as u16,
         }
@@ -46,13 +50,14 @@ impl EnginePhase {
             Self::TAG_PLAYING => Self::Playing(idx),
             Self::TAG_PAUSED => Self::Paused(idx),
             Self::TAG_READY => Self::Ready,
+            Self::TAG_MANUAL => Self::Manual,
             _ => Self::Idle,
         }
     }
 
     /// Numeric tag for the wasm/TypeScript boundary.
     ///
-    /// 0 = idle, 1 = homing, 2 = playing, 3 = paused, 4 = ready.
+    /// 0 = idle, 1 = homing, 2 = playing, 3 = paused, 4 = ready, 5 = manual.
     pub fn as_u8(self) -> u8 {
         (self.encode() >> 8) as u8
     }
@@ -77,6 +82,7 @@ pub struct PatternEngine {
     pub(crate) events: EventChannel,
     pub(crate) phase: AtomicU16,
     pub(crate) state: SharedPatternState,
+    pub(crate) manual: SharedManualTarget,
     pub(crate) phase_channel: PhaseChannel,
 }
 
@@ -86,6 +92,7 @@ impl PatternEngine {
             events: EventChannel::new(),
             phase: AtomicU16::new(EnginePhase::Idle.encode()),
             state: SharedPatternState::new_with(PatternState::DEFAULT),
+            manual: SharedManualTarget::new(),
             phase_channel: PhaseChannel::new(),
         }
     }

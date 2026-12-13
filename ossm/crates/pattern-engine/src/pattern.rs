@@ -1,7 +1,7 @@
 use embassy_futures::select::{self, Either3};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::watch::Receiver;
-use embassy_time::{Duration, Ticker};
+use embassy_time::{Duration, Instant, Timer};
 use embedded_hal_async::delay::DelayNs;
 use ossm::{Cancelled, MotionSender, MotionCommand};
 
@@ -11,9 +11,10 @@ use crate::util::scale;
 /// Cap on how often state-driven motion updates are forwarded to the controller.
 /// Each forwarded command costs a Ruckig replan;  replans can take 5-15 ms,
 /// so an unthrottled flood of state updates starves the 100 Hz motion loop.
-/// 250 ms keeps replans to ~4 Hz, well under the 10 ms tick budget while
-/// still feeling responsive to slider movement.
-const INPUT_UPDATE_THROTTLE: Duration = Duration::from_millis(250);
+/// A change after a quiet moment is forwarded at once; while a knob or
+/// slider keeps moving, at most every 100 ms (~10 replans per second, as
+/// for manual control), so the machine follows it closely.
+const INPUT_UPDATE_THROTTLE: Duration = Duration::from_millis(100);
 
 pub const MIN_SENSATION: f64 = -1.0;
 pub const MAX_SENSATION: f64 = 1.0;
@@ -172,6 +173,10 @@ fn compute_command(
         speed,
         jerk,
         torque,
+        retarget: false,
+        acceleration: None,
+        arrival_velocity: 0.0,
+        min_duration: None,
     }
 }
 
@@ -187,25 +192,41 @@ impl<'a, 'm, D: DelayNs> MotionBuilder<'a, 'm, D, HasPosition> {
         self.ctx.motion.begin_motion(cmd);
 
         let mut move_done = core::pin::pin!(self.ctx.motion.await_motion());
-        let mut throttle = Ticker::every(INPUT_UPDATE_THROTTLE);
+        // When the last update was forwarded; none yet in this move
+        let mut last_update: Option<Instant> = None;
         let mut pending: Option<PatternState> = None;
 
         loop {
+            // Forward a waiting change once the throttle allows it
+            let next_update = match (&pending, last_update) {
+                (Some(_), Some(last)) => last + INPUT_UPDATE_THROTTLE,
+                (Some(_), None) => Instant::now(),
+                (None, _) => Instant::MAX,
+            };
             match select::select3(
                 move_done.as_mut(),
                 self.ctx.state_receiver.changed(),
-                throttle.next(),
+                Timer::at(next_update),
             )
             .await
             {
                 Either3::First(result) => return result,
                 Either3::Second(new_state) => {
-                    pending = Some(new_state);
+                    let now = Instant::now();
+                    if last_update.is_none_or(|last| now >= last + INPUT_UPDATE_THROTTLE) {
+                        let cmd = compute_command(&new_state, fraction, speed_factor, jerk_factor, torque);
+                        self.ctx.motion.update_motion(cmd);
+                        last_update = Some(now);
+                        pending = None;
+                    } else {
+                        pending = Some(new_state);
+                    }
                 }
                 Either3::Third(()) => {
                     if let Some(state) = pending.take() {
                         let cmd = compute_command(&state, fraction, speed_factor, jerk_factor, torque);
                         self.ctx.motion.update_motion(cmd);
+                        last_update = Some(Instant::now());
                     }
                 }
             }

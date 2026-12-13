@@ -15,6 +15,7 @@
 extern crate alloc;
 
 pub mod control;
+pub mod diagnostics;
 mod json;
 pub mod mdns;
 pub mod secure;
@@ -27,13 +28,17 @@ use ossm::{MotionLimits, MotionObserver};
 use pattern_engine::PatternSender;
 pub use secure::AccessKey;
 
-/// Maximum number of simultaneously connected clients (HTTP or WebSocket).
+/// Maximum number of simultaneously connected WebSocket clients.
 pub const MAX_CLIENTS: usize = 3;
+/// Simultaneous connections (HTTP or WebSocket). More than [`MAX_CLIENTS`],
+/// so a browser can load the viewer while the WebSocket clients are
+/// connected, including the page's own connection from before a reload.
+pub const CONNECTIONS: usize = MAX_CLIENTS + 2;
 /// TCP port of the server.
 pub const HTTP_PORT: u16 = 80;
-/// Number of sockets the server needs from the network stack: the clients
-/// plus one for mDNS.
-pub const SOCKETS: usize = MAX_CLIENTS + 1;
+/// Number of sockets the server needs from the network stack: the
+/// connections plus one for mDNS.
+pub const SOCKETS: usize = CONNECTIONS + 1;
 
 /// The 6 ASCII digits that unlock control over the WebSocket, see [`control`].
 pub type ControlCode = [u8; 6];
@@ -72,7 +77,7 @@ impl MachineInfo {
     }
 }
 
-/// Start serving on `stack`. Spawns [`MAX_CLIENTS`] connection tasks, and
+/// Start serving on `stack`. Spawns [`CONNECTIONS`] connection tasks, and
 /// answers mDNS queries for `<hostname>.local`.
 pub fn start(
     spawner: &Spawner,
@@ -83,7 +88,7 @@ pub fn start(
     hostname: &'static str,
     security: Security,
 ) {
-    for id in 0..MAX_CLIENTS {
+    for id in 0..CONNECTIONS {
         spawner.must_spawn(server::connection_task(
             id,
             stack,

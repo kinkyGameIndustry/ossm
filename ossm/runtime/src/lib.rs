@@ -26,6 +26,11 @@ pub use modes::{Mode, ModeKey, Motion, MotionStatus, OssmMode, Patterns, pattern
 
 pub mod platform;
 
+/// Whether the machine is homed (calibrated), and how homing went.
+pub use ossm_core::homing;
+/// Plans manual moves outside the motion loop (see `ossm_core::background`).
+pub use ossm_core::background;
+
 /// Motion control: what modes drive the motor with, and what platforms
 /// set a board up with.
 pub mod motion {

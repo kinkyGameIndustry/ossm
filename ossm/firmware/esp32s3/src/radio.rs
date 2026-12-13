@@ -85,7 +85,16 @@ pub fn start(
         max_travel_mm: limits.max_position_mm - limits.min_position_mm,
     };
 
-    ossm_m5_remote::start(spawner, manager, sender, receiver, patterns, remote_config);
+    // DEBUG: build-time switches to find what corrupts memory while scanning
+    if option_env!("OSSM_DEBUG_NO_ESPNOW").is_some() {
+        log::warn!("DEBUG: ESP-NOW remote not started");
+    } else {
+        ossm_m5_remote::start(spawner, manager, sender, receiver, patterns, remote_config);
+    }
+    if option_env!("OSSM_DEBUG_NO_BLE").is_some() {
+        log::warn!("DEBUG: Bluetooth not started");
+        return;
+    }
 
     let connector =
         BleConnector::new(radio, bt, Default::default()).expect("Could not create BleConnector");

@@ -59,6 +59,12 @@ pub struct MotionSample {
     /// Where the current move is heading (mm). Equals the position when
     /// there is no move.
     pub target_mm: f64,
+    /// Real time in µs when the sample was taken. Differs from
+    /// `timestamp_us` when the control loop runs late.
+    pub wall_us: u64,
+    /// How long the previous control loop update took (µs), board I/O and
+    /// trajectory planning included. Above the update interval it runs late.
+    pub busy_us: u32,
 }
 
 /// Capacity of the sample channel: how far a subscriber may fall behind
