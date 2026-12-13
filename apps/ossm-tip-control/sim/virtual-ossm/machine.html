@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<title>Virtuele OSSM</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f4f6f8; --card: #fff; --text: #17202a; --muted: #5f6b7a; --line: #dfe4ea;
+    --accent: #0e7490; --rod: #94a3b8; --ok: #059669; --warn: #d97706; --bad: #dc2626;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0f1419; --card: #182028; --text: #e6edf3; --muted: #8b98a8; --line: #26313c; --accent: #22d3ee; --rod: #64748b; --ok: #34d399; --warn: #fbbf24; --bad: #f87171; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { padding: 14px; display: grid; gap: 12px; max-width: 980px; margin: 0 auto; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+  h1 { font-size: 18px; margin: 0; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 8px; }
+  .muted { color: var(--muted); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+  svg { width: 100%; height: auto; display: block; }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; margin: 0; }
+  dt { color: var(--muted); } dd { margin: 0; font-variant-numeric: tabular-nums; }
+  button, select { font: inherit; padding: 7px 11px; border-radius: 9px; border: 1px solid var(--line); background: var(--bg); color: var(--text); cursor: pointer; }
+  button.bad { border-color: var(--bad); color: var(--bad); }
+  .buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+  label { display: grid; grid-template-columns: 6.5em 1fr 3em; align-items: center; gap: 8px; margin-top: 6px; }
+  input[type=range] { width: 100%; }
+  code { font: 12px ui-monospace, monospace; word-break: break-all; }
+  #log { max-height: 180px; overflow: auto; font: 12px/1.4 ui-monospace, monospace; list-style: none; padding: 0; margin: 0; }
+  .lvl-error { color: var(--bad); } .lvl-warn { color: var(--warn); }
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 99px; font-size: 13px; border: 1px solid var(--line); }
+</style>
+</head>
+<body>
+<main>
+  <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+    <h1>Virtuele OSSM</h1>
+    <span id="engine-kind" class="pill">…</span>
+  </div>
+
+  <div class="card">
+    <svg viewBox="0 0 640 120" aria-label="Machine">
+      <rect x="20" y="40" width="160" height="50" rx="8" fill="var(--line)" />
+      <text x="100" y="70" text-anchor="middle" font-size="13" fill="var(--muted)">motor</text>
+      <rect x="180" y="58" width="440" height="14" rx="4" fill="var(--line)" />
+      <line id="min-line" x1="0" x2="0" y1="30" y2="100" stroke="var(--muted)" stroke-dasharray="3 3" />
+      <line id="max-line" x1="0" x2="0" y1="30" y2="100" stroke="var(--muted)" stroke-dasharray="3 3" />
+      <rect id="range" x="0" y="52" width="0" height="26" fill="var(--accent)" opacity=".15" />
+      <rect id="rod" x="180" y="60" width="10" height="10" rx="3" fill="var(--rod)" />
+      <circle id="tip" cx="190" cy="65" r="12" fill="var(--accent)" />
+      <line id="target" x1="0" x2="0" y1="42" y2="88" stroke="var(--accent)" stroke-width="2" opacity=".6" />
+      <text id="pos-text" x="620" y="22" text-anchor="end" font-size="13" fill="var(--muted)"></text>
+    </svg>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h2>Machine</h2>
+      <dl>
+        <dt>Engine</dt><dd id="s-engine">–</dd>
+        <dt>Patroon</dt><dd id="s-pattern">–</dd>
+        <dt>Motor</dt><dd id="s-motor">–</dd>
+        <dt>Kalibratie</dt><dd id="s-homing">–</dd>
+        <dt>Storing</dt><dd id="s-fault">–</dd>
+        <dt>Snelheid</dt><dd id="s-speed">–</dd>
+        <dt>Diepte / slag</dt><dd id="s-depth">–</dd>
+        <dt>Sensation</dt><dd id="s-sensation">–</dd>
+        <dt>Uptime</dt><dd id="s-uptime">–</dd>
+      </dl>
+    </div>
+
+    <div class="card">
+      <h2>Verbinding</h2>
+      <dl>
+        <dt>Stream</dt><dd><code id="c-url"></code></dd>
+        <dt>Access key</dt><dd><code id="c-key"></code></dd>
+        <dt>Controlecode</dt><dd><strong id="c-code" style="font-size:20px;letter-spacing:.1em"></strong></dd>
+        <dt>Clients</dt><dd id="c-clients">–</dd>
+        <dt>Netwerk</dt><dd id="c-network">–</dd>
+      </dl>
+    </div>
+
+    <div class="card">
+      <h2>M5-remote (ESP-NOW, direct op de machine)</h2>
+      <div class="buttons">
+        <select id="r-pattern"></select>
+        <button id="r-play">Play</button>
+        <button id="r-pause">Pauze</button>
+        <button id="r-resume">Hervat</button>
+        <button id="r-stop" class="bad">Stop</button>
+      </div>
+      <label>Snelheid <input id="r-speed" type="range" min="0" max="100" value="30"><span id="r-speed-v">30</span></label>
+      <label>Diepte <input id="r-depth" type="range" min="0" max="100" value="50"><span id="r-depth-v">50</span></label>
+      <label>Slag <input id="r-stroke" type="range" min="0" max="100" value="50"><span id="r-stroke-v">50</span></label>
+    </div>
+
+    <div class="card">
+      <h2>Storingen simuleren</h2>
+      <div class="buttons">
+        <button data-action="wifi-drop" data-body='{"seconds":10}'>WiFi weg (10 s)</button>
+        <button data-action="freeze" data-body='{"seconds":5}'>Netwerk bevriest (5 s)</button>
+        <button data-action="fault" data-body='{"code":1}' class="bad">Motorstoring</button>
+        <button data-action="restart" class="bad">Herstart machine</button>
+      </div>
+      <label>Vertraging <input id="latency" type="range" min="0" max="1000" step="50" value="0"><span id="latency-v">0</span></label>
+      <div class="muted" style="font-size:13px;margin-top:6px">Herstart geeft een nieuwe controlecode, net als de echte firmware.</div>
+    </div>
+  </div>
+
+  <div class="card"><h2>Log</h2><ul id="log"></ul></div>
+</main>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const post = (action, body) => fetch(`/admin/${action}`, { method: 'POST', body: body ? JSON.stringify(body) : undefined });
+  const pct = (v) => (v === null || v === undefined ? '–' : `${Math.round(v * 100)}%`);
+  let snap = null;
+  const X0 = 190, X1 = 610; // rail drawing range (0..maxPosition mm)
+
+  const xOf = (mm) => X0 + (X1 - X0) * (mm / (snap?.limits.maxPosition ?? 190));
+
+  $('r-play').onclick = () => post('remote-play', { pattern: Number($('r-pattern').value) });
+  $('r-pause').onclick = () => post('remote-pause');
+  $('r-resume').onclick = () => post('remote-resume');
+  $('r-stop').onclick = () => post('remote-stop');
+  for (const key of ['speed', 'depth', 'stroke']) {
+    $(`r-${key}`).oninput = (e) => {
+      $(`r-${key}-v`).textContent = e.target.value;
+      post('remote-set', { [key]: Number(e.target.value) / 100 });
+    };
+  }
+  $('latency').oninput = (e) => { $('latency-v').textContent = e.target.value; post('latency', { ms: Number(e.target.value) }); };
+  for (const b of document.querySelectorAll('[data-action]')) {
+    b.onclick = () => post(b.dataset.action, b.dataset.body ? JSON.parse(b.dataset.body) : null);
+  }
+
+  const events = new EventSource('/admin/events');
+  events.addEventListener('snapshot', (e) => {
+    const s = JSON.parse(e.data);
+    const first = !snap || snap.patterns.length !== s.patterns.length;
+    snap = s;
+    $('engine-kind').textContent = !s.booted ? 'opstarten…'
+      : s.engineKind === 'firmware-wasm' ? `firmware-kern (WebAssembly)${s.commit ? ` · ${s.commit.slice(0, 8)}` : ''}` : 'JavaScript-model (firmware-WASM niet gebouwd)';
+    if (first) $('r-pattern').innerHTML = s.patterns.map((p) => `<option value="${p.idx}">${p.name}</option>`).join('');
+    const m = s.machine;
+    $('s-engine').textContent = m?.engine ?? '–';
+    $('s-pattern').textContent = m && m.pattern !== null ? s.patterns[m.pattern]?.name : '–';
+    $('s-motor').textContent = m?.motor ?? '–';
+    $('s-homing').textContent = m ? `${m.homing} (${m.homingCount}×)` : '–';
+    $('s-fault').textContent = m?.fault ?? 'geen';
+    $('s-speed').textContent = pct(m?.speed);
+    $('s-depth').textContent = m ? `${pct(m.depth)} / ${pct(m.stroke)}` : '–';
+    $('s-sensation').textContent = m ? m.sensation.toFixed(2) : '–';
+    $('s-uptime').textContent = `${s.uptime}s`;
+    $('c-url').textContent = s.url;
+    $('c-key').textContent = s.key;
+    $('c-code').textContent = s.booted ? s.code : '……';
+    $('c-clients').textContent = s.clients.length
+      ? s.clients.map((c) => `#${c.id}${c.controlling ? ' (in controle)' : ''}`).join(', ') : 'geen';
+    $('c-network').textContent = s.network.down ? `WiFi weg (${s.network.downLeft}s)` : s.network.frozen ? `bevroren (${s.network.frozenLeft}s)` : `ok${s.network.latencyMs ? `, ${s.network.latencyMs} ms vertraging` : ''}`;
+    if (m) {
+      // Fractions of the machine range, as in the firmware
+      const span = s.limits.maxPosition - s.limits.minPosition;
+      const hi = s.limits.minPosition + span * m.depth;
+      const lo = s.limits.minPosition + span * (m.depth - Math.min(m.stroke, m.depth));
+      $('range').setAttribute('x', xOf(lo));
+      $('range').setAttribute('width', Math.max(0, xOf(hi) - xOf(lo)));
+    }
+    for (const [id, mm] of [['min-line', s.limits.minPosition], ['max-line', s.limits.maxPosition]]) {
+      $(id).setAttribute('x1', xOf(mm)); $(id).setAttribute('x2', xOf(mm));
+    }
+  });
+  events.addEventListener('sample', (e) => {
+    const s = JSON.parse(e.data);
+    const x = xOf(s.position);
+    $('rod').setAttribute('width', Math.max(4, x - 180));
+    $('tip').setAttribute('cx', x);
+    $('target').setAttribute('x1', xOf(s.target)); $('target').setAttribute('x2', xOf(s.target));
+    $('pos-text').textContent = `${s.position.toFixed(1)} mm · ${Math.round(s.velocity)} mm/s · ${s.phase}`;
+  });
+  events.addEventListener('log', (e) => {
+    const l = JSON.parse(e.data);
+    const li = document.createElement('li');
+    li.className = `lvl-${l.level}`;
+    li.textContent = `${new Date(l.at).toLocaleTimeString()} ${l.message}`;
+    $('log').prepend(li);
+    while ($('log').children.length > 150) $('log').lastChild.remove();
+  });
+</script>
+</body>
+</html>

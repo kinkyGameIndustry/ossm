@@ -1,0 +1,8 @@
+config.json
+node_modules
+**/target
+sim/virtual-ossm/pkg
+.DS_Store
+sim/.runtime
+.playwright-mcp
+firmware

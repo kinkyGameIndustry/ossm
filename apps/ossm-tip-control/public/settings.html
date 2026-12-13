@@ -1,0 +1,620 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<title>Tip Control Instellingen</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f5fa; --card: #ffffff; --text: #1d1a29; --muted: #6b6680; --line: #e3e0ee;
+    --ok: #059669; --warn: #d97706; --bad: #dc2626; --accent: #7c3aed; --accent-soft: #ede9fe;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #121019; --card: #1c1927; --text: #f2f0fa; --muted: #a29cbc; --line: #2c2840; --ok: #34d399; --warn: #fbbf24; --bad: #f87171; --accent: #a78bfa; --accent-soft: #2a2342; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 900px; margin: 0 auto; padding: 16px 16px 110px; display: grid; gap: 14px; }
+  header { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+  h1 { font-size: 20px; margin: 0; }
+  h2 { font-size: 17px; margin: 0 0 4px; }
+  p.intro, .hint { color: var(--muted); margin: 0 0 10px; font-size: 14px; }
+  a { color: var(--accent); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
+  .safety { border-left: 6px solid var(--ok); }
+  .safety ul { margin: 6px 0 0; padding-left: 20px; }
+  .slider { display: grid; grid-template-columns: minmax(9em, 14em) 1fr 4.5em; gap: 10px; align-items: center; margin: 8px 0; }
+  .slider output { font-variant-numeric: tabular-nums; text-align: right; }
+  .depth-preview { margin-top: 16px; padding: 14px; border: 1px solid var(--line); border-radius: 12px; }
+  .depth-preview[data-active=true] { border-color: var(--accent); }
+  .depth-preview .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; }
+  .depth-range { --thumb: 22px; position: relative; height: 44px; margin: 2px 0 6px; }
+  .depth-rail { position: absolute; inset: 14px calc(var(--thumb) / 2) auto; height: 8px; border-radius: 6px; background: var(--line); }
+  .depth-band { position: absolute; inset-block: 0; border-radius: inherit; background: var(--accent); opacity: .65; }
+  .depth-position { position: absolute; top: 16px; width: 10px; height: 10px; transform: translateX(-50%); border-radius: 50%; background: var(--ok); }
+  .depth-position::before { content: ''; position: absolute; inset: -9px 4px auto; height: 10px; background: var(--ok); }
+  .depth-range input[type=range] { position: absolute; inset: 0 0 auto; z-index: 1; height: 36px; margin: 0; padding: 0; appearance: none; background: transparent; pointer-events: none; }
+  .depth-range input[data-selected=true], .depth-range input:focus-visible { z-index: 2; }
+  .depth-range input::-webkit-slider-runnable-track { height: var(--thumb); background: transparent; }
+  .depth-range input::-moz-range-track { height: var(--thumb); background: transparent; }
+  .depth-range input::-webkit-slider-thumb { box-sizing: border-box; width: var(--thumb); height: var(--thumb); border: 2px solid var(--accent); border-radius: 50%; appearance: none; background: var(--card); pointer-events: auto; cursor: grab; }
+  .depth-range input::-moz-range-thumb { box-sizing: border-box; width: var(--thumb); height: var(--thumb); border: 2px solid var(--accent); border-radius: 50%; background: var(--card); pointer-events: auto; cursor: grab; }
+  .depth-range input[data-selected=true]::-webkit-slider-thumb { background: var(--accent); box-shadow: inset 0 0 0 3px var(--card); }
+  .depth-range input[data-selected=true]::-moz-range-thumb { background: var(--accent); box-shadow: inset 0 0 0 3px var(--card); }
+  .depth-range input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 7px; }
+  .depth-range input:disabled { opacity: .45; }
+  .depth-preview .axis { display: flex; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 13px; margin-bottom: 8px; }
+  .depth-preview .endpoints { display: flex; justify-content: space-between; gap: 8px; }
+  .depth-preview .endpoints button { padding: 4px 10px; font-size: 14px; }
+  .depth-preview .endpoints button[aria-pressed=true] { border-color: var(--accent); background: var(--accent-soft); }
+  .depth-preview .readings { display: flex; justify-content: space-between; gap: 8px 18px; flex-wrap: wrap; color: var(--muted); font-size: 14px; font-variant-numeric: tabular-nums; }
+  #depth-status { min-height: 1.45em; margin: 8px 0 0; }
+  input[type=range] { width: 100%; accent-color: var(--accent); }
+  fieldset { border: 0; padding: 0; margin: 14px 0 0; }
+  legend { font-weight: 650; margin-bottom: 6px; }
+  .choices { display: grid; gap: 8px; }
+  .choice { display: grid; grid-template-columns: auto 1fr; gap: 10px; align-items: start; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; }
+  .choice:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+  .choice input { margin-top: 4px; accent-color: var(--accent); }
+  .choice small { display: block; color: var(--muted); }
+  .tag { font-size: 12px; color: var(--ok); font-weight: 650; margin-left: 6px; }
+  input[type=text], input[type=number], select { font: inherit; padding: 7px 9px; border-radius: 9px; border: 1px solid var(--line); background: var(--bg); color: var(--text); width: 100%; min-width: 0; }
+  button { font: inherit; padding: 8px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--text); cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 650; }
+  button.remove { color: var(--bad); }
+  .rows { display: grid; gap: 10px; }
+  .row { border: 1px solid var(--line); border-radius: 12px; padding: 10px; display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); align-items: end; }
+  .row label { display: grid; gap: 3px; font-size: 13px; color: var(--muted); }
+  .row .wide { grid-column: span 2; }
+  .check { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
+  .check input { accent-color: var(--accent); width: 18px; height: 18px; }
+  .pattern-option { position: relative; display: flex; align-items: center; gap: 6px; }
+  .pattern-info { padding: 1px 6px; font-size: 13px; color: var(--muted); }
+  .pattern-tip { position: fixed; inset: auto; margin: 0; width: min(280px, 100vw - 24px); padding: 14px; border: 1px solid var(--line); background: var(--card); border-radius: 14px; box-shadow: 0 10px 36px #10162c42; font-size: 14px; color: var(--text); pointer-events: none; display: none; }
+  .pattern-tip:popover-open { display: grid; gap: 7px; }
+  .pattern-tip small { color: var(--muted); font-size: 12px; }
+  .pattern-tip svg { width: 100%; color: var(--accent); background: repeating-linear-gradient(90deg, var(--line) 0 1px, transparent 1px 20%), var(--bg); border-radius: 7px; }
+  .pattern-info[aria-expanded=true] { border-color: var(--accent); color: var(--accent); }
+  #bar { position: fixed; left: 0; right: 0; bottom: 0; background: var(--card); border-top: 1px solid var(--line); padding: 12px 16px; }
+  #bar .inner { max-width: 900px; margin: 0 auto; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  #status { color: var(--muted); font-size: 14px; flex: 1; min-width: 12em; }
+  #status.err { color: var(--bad); }
+  #status.ok { color: var(--ok); }
+  #errors { color: var(--bad); margin: 0; padding-left: 20px; font-size: 14px; }
+  @media (max-width: 560px) { .slider { grid-template-columns: 1fr 4em; } .slider label { grid-column: span 2; } }
+</style>
+<link rel="stylesheet" href="studio.css">
+<script defer src="pattern-help.js"></script>
+<link rel="stylesheet" href="settings.css">
+<script type="module" src="studio.js"></script>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Instellingen</h1>
+    <a id="back" href="panel.html">← Bedieningspaneel</a>
+  </header>
+
+  <nav class="card" id="categories" aria-label="Instellingen"></nav>
+  <select id="category" aria-label="Categorie"></select>
+  <section class="card" id="page-comfort">
+    <h2>Comfortgrenzen</h2>
+    <details class="safety">
+      <summary>Voor je begint · Veiligheid en pauzeren</summary>
+    <ul>
+      <li>Tipbesturing begint pas na <strong>START</strong> in het panel. De dieptetest start je apart.</li>
+      <li><strong>PAUZE</strong> en <strong>STOP</strong> werken altijd. Na jouw eigen pauze of stop hervat niets vanzelf.</li>
+      <li>Valt de verbinding weg of loopt de app vast, dan stopt de machine binnen 2 seconden zelf. Daarna is START nodig.</li>
+      <li>Bij een storing op de machine kan START niet.</li>
+      <li>Alles blijft binnen jouw comfortgrenzen hieronder, en binnen de grenzen van de machine.</li>
+    </ul>
+    </details>
+    <p class="intro">Minimale en maximale diepte begrenzen het diepste punt van de slag. De slaglengte bepaalt hoe ver de OSSM daarna terugtrekt.</p>
+    <div id="limits"></div>
+    <div id="depth-preview" class="depth-preview">
+      <h2 id="depth-heading">Dieptebereik</h2>
+      <div class="controls">
+        <label class="check"><input id="depth-switch" type="checkbox" role="switch" disabled> Live dieptetest</label>
+      </div>
+      <p class="hint">Kies minimum of maximum om dat punt langzaam te testen. De OSSM behoudt zijn kalibratie bij pauzeren en wisselen van doel. Na een motorstop kalibreert hij eerst. De tipbesturing blijft gepauzeerd tot je die in het panel hervat.</p>
+      <div class="endpoints">
+        <button id="depth-select-min" type="button" aria-pressed="false" disabled>Minimum —</button>
+        <button id="depth-select-max" type="button" aria-pressed="true" disabled>Maximum —</button>
+      </div>
+      <div class="depth-range" role="group" aria-labelledby="depth-heading">
+        <div class="depth-rail" aria-hidden="true">
+          <div id="depth-band" class="depth-band"></div>
+          <span id="depth-position-marker" class="depth-position" hidden></span>
+        </div>
+        <input id="minDepth" type="range" min="0" max="1" step="0.001" value="0.1" aria-label="Minimale diepte" disabled>
+        <input id="maxDepth" type="range" min="0" max="1" step="0.001" value="0.8" aria-label="Maximale diepte" disabled>
+      </div>
+      <div class="axis"><span>0% minst diep</span><span>100% diepst</span></div>
+      <div class="readings">
+        <output id="depth-target">Doel —</output>
+        <output id="depth-position" aria-live="off">Positie OSSM —</output>
+      </div>
+      <p id="depth-firmware-target" class="hint" hidden></p>
+      <p id="depth-status" class="hint" role="status">Machinegegevens laden…</p>
+    </div>
+    <h2 style="margin-top:16px">Opbouwen</h2>
+    <p class="intro">Hoe snel snelheid, diepte en slag mogen veranderen. Lager is zachter.</p>
+    <div id="ramps"></div>
+  </section>
+
+  <section class="card" id="page-behavior" hidden>
+    <h2>Gedrag &amp; wachtrij</h2>
+    <p class="intro">Hoe tip control reageert. De aanbevolen keuzes zijn het veiligst.</p>
+    <div id="behavior"></div>
+    <div id="idle-editor" class="rows" style="margin-top:10px"></div>
+    <div class="slider" style="margin-top:14px">
+      <label for="maxQueue">Maximale wachtrij</label>
+      <input id="maxQueue" type="range" min="1" max="100" step="1">
+      <output for="maxQueue"></output>
+    </div>
+    <p class="hint">Tips boven deze wachtrij tellen wel mee voor goals, maar worden niet uitgevoerd.</p>
+  </section>
+
+  <section class="card" id="page-tips" hidden>
+    <h2>Tipmenu</h2>
+    <p class="intro">Bij een bereik van 25 tot en met 49 tokens kiest een tip van 30 deze actie.
+      <strong>Wachtrij</strong>: achteraan aansluiten. <strong>Vervangen</strong>: neemt de huidige actie over.
+      <strong>Optellen</strong>: dezelfde actie die al loopt krijgt er tijd bij.</p>
+    <div id="menu" class="rows"></div>
+    <p style="margin:10px 0 0"><button id="add-item">+ Actie toevoegen</button></p>
+  </section>
+
+  <section class="card" id="page-links" hidden>
+    <h2>Kijkerslinks</h2>
+    <p class="intro">Met een tipmenu-regel van het soort <strong>Controle door tipper</strong> koopt een kijker tijd
+      om de machine zelf te bedienen via een eenmalige link. De link werkt op één apparaat. Jouw PAUZE en STOP gaan altijd voor,
+      en in het panel kun je de controle op elk moment afpakken.</p>
+    <div id="remote"></div>
+  </section>
+
+  <section class="card" id="page-goals" hidden>
+    <h2>Tipdoelen</h2>
+    <p class="intro">Opeenvolgende doelen in tokens. Een beloning komt in de wachtrij zodra het doel gehaald is.</p>
+    <div id="goals" class="rows"></div>
+    <p style="margin:10px 0 0"><button id="add-goal">+ Doel toevoegen</button></p>
+  </section>
+
+  <section class="card" id="page-sites" hidden>
+    <h2>Sites</h2>
+    <p class="intro">Bij factor 1 telt een tip van 50 tokens als 50 punten. Bij factor 2 wordt dat 100 punten.</p>
+    <div id="sites"></div>
+  </section>
+
+  <section class="card" id="page-overlay" hidden>
+    <h2>OBS-overlay</h2>
+    <div id="obs-source"></div>
+    <p class="intro">Kies wat kijkers in je stream zien.</p>
+    <div id="overlay"></div>
+  </section>
+</main>
+
+<div id="bar">
+  <div class="inner">
+    <span id="status" role="status">Laden…</span>
+    <button id="reset" disabled>Wijzigingen wissen</button>
+    <button id="save" class="primary" disabled>Alles opslaan</button>
+  </div>
+  <ul id="errors" style="max-width:900px;margin:6px auto 0"></ul>
+</div>
+
+<script type="module">
+  import { token, escapeHtml } from './client.js';
+  import { setupDepthPreview } from './depth-preview.js';
+
+  const $ = (id) => document.getElementById(id);
+  import { setupNavigation } from './settings-nav.js';
+  const { setDepthLimits, stop } = setupDepthPreview((limits) => {
+    Object.assign(s.limits, limits);
+    markDirty();
+  });
+  $('back').href = `panel.html#token=${encodeURIComponent(token)}`;
+  const showError = setupNavigation(stop);
+  let saved = null;      // last saved settings
+  let s = null;          // settings being edited
+  let patterns = [];
+  let patternDetails = new Map();
+  let dirty = false;
+  let saving = false;
+
+  const api = async (method, body) => {
+    const r = await fetch('/api/settings', {
+      method, headers: { 'content-type': 'application/json', 'x-token': token },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const result = await r.json().catch(() => ({}));
+    if (r.status === 401) throw new Error('Token ontbreekt of klopt niet: open de link die de app toont');
+    return result;
+  };
+  const clone = (v) => JSON.parse(JSON.stringify(v));
+  const pct = (v) => `${Math.round(v * 100)}%`;
+  const markDirty = () => { dirty = true; status('Niet opgeslagen wijzigingen'); };
+  function status(textValue, kind = '') {
+    $('save').disabled = $('reset').disabled = !dirty || saving;
+    $('status').textContent = textValue;
+    $('status').className = kind;
+  }
+
+  // ---- Sliders ----
+  function slider(container, { id, label, min, max, step, get, set, format }) {
+    const wrap = document.createElement('div');
+    wrap.className = 'slider';
+    wrap.innerHTML = `<label for="${id}">${label}</label><input id="${id}" type="range" min="${min}" max="${max}" step="${step}"><output for="${id}"></output>`;
+    const input = wrap.querySelector('input');
+    const out = wrap.querySelector('output');
+    input.value = get();
+    out.textContent = format(Number(input.value));
+    input.oninput = () => { set(Number(input.value)); out.textContent = format(Number(input.value)); markDirty(); };
+    container.append(wrap);
+  }
+
+  function renderLimits() {
+    $('limits').innerHTML = '';
+    $('ramps').innerHTML = '';
+    const l = s.limits;
+    const defs = [
+      ['maxSpeed', 'Maximale snelheid', 0.05, 1, 0.5],
+      ['maxStroke', 'Maximale slaglengte', 0.05, 1, 0.8],
+    ];
+    for (const [key, label, min, max, def] of defs) {
+      slider($('limits'), { id: key, label, min, max, step: 0.01, get: () => l[key] ?? def, set: (v) => { l[key] = v; }, format: pct });
+    }
+    const ramps = [
+      ['speedRampPerSecond', 'Snelheid', 0.15],
+      ['depthRampPerSecond', 'Diepte', 0.1],
+      ['strokeRampPerSecond', 'Slaglengte', 0.1],
+    ];
+    for (const [key, label, def] of ramps) {
+      slider($('ramps'), {
+        id: key, label, min: 0.02, max: 0.5, step: 0.01, get: () => l[key] ?? def, set: (v) => { l[key] = v; },
+        format: (v) => `${Math.round(v * 100)}%/s`,
+      });
+    }
+    slider($('limits'), {
+      id: 'manualAcceleration', label: 'Versnelling muisbediening en dieptetest', min: 0.01, max: 0.5, step: 0.01,
+      get: () => l.manualAcceleration ?? 0.1, set: (v) => { l.manualAcceleration = v; },
+      format: (v) => `${(v * 30000).toLocaleString('nl-BE', { maximumFractionDigits: 0 })} mm/s²`,
+    });
+    setDepthLimits(l.minDepth ?? 0.1, l.maxDepth ?? 0.8);
+  }
+
+  // ---- Behaviour ----
+  const BEHAVIOR = [
+    ['whenIdle', 'Als de wachtrij leeg is', [
+      ['pause', 'Rustig afremmen en pauzeren', 'De volgende tip gaat meteen verder.', true],
+      ['idle-pattern', 'Een rustpatroon spelen', 'Kies hieronder het patroon en de instellingen.'],
+    ]],
+    ['resumeFrom', 'Na START of HERVAT, en na een lege wachtrij', [
+      ['zero', 'Opbouwen vanaf stilstand', 'Begint heel langzaam en loopt op met de opbouwsnelheid uit Comfortgrenzen.', true],
+      ['half', 'Beginnen op halve snelheid', 'Sneller weer op tempo, minder zacht.'],
+    ]],
+    ['onRemotePause', 'Pauze of stop op de machine of de M5-remote', [
+      ['hold', 'Tip control wacht op START in het panel', 'Hervatten op de remote laat de tips nog niet meedoen.', true],
+      ['follow', 'Hervatten op de remote laat tip control meedoen', 'Handig als je de remote bij je hebt. Je pauze of stop in het panel blijft altijd START vragen.'],
+    ]],
+    ['tipsDuringHold', 'Tips tijdens een pauze of stop', [
+      ['queue', 'Bewaren en na het hervatten uitvoeren', 'Kijkers krijgen wat ze getipt hebben.', true],
+      ['count-only', 'Alleen meetellen voor de goals', 'Na het hervatten begint de wachtrij leeg.'],
+    ]],
+  ];
+
+  function renderBehavior() {
+    $('behavior').innerHTML = BEHAVIOR.map(([key, legend, options]) => `
+      <fieldset><legend>${legend}</legend><div class="choices">
+        ${options.map(([value, title, help, recommended]) => `
+          <label class="choice"><input type="radio" name="${key}" value="${value}" ${s.behavior[key] === value ? 'checked' : ''}>
+            <span>${title}${recommended ? '<span class="tag">aanbevolen</span>' : ''}<small>${help}</small></span></label>`).join('')}
+      </div></fieldset>`).join('');
+    for (const input of $('behavior').querySelectorAll('input[type=radio]')) {
+      input.onchange = () => { s.behavior[input.name] = input.value; markDirty(); renderIdle(); };
+    }
+    renderIdle();
+    const q = $('maxQueue');
+    q.value = s.maxQueue;
+    q.nextElementSibling.textContent = s.maxQueue;
+    q.oninput = () => { s.maxQueue = Number(q.value); q.nextElementSibling.textContent = q.value; markDirty(); };
+  }
+
+  function renderIdle() {
+    const show = s.behavior.whenIdle === 'idle-pattern';
+    $('idle-editor').style.display = show ? '' : 'none';
+    if (!show) return;
+    s.idle ??= { name: 'Rustpatroon', pattern: patterns[0] ?? 'Simple Stroke', speed: 0.1, depth: 0.4, stroke: 0.3, sensation: 0, seconds: 30 };
+    $('idle-editor').innerHTML = '';
+    $('idle-editor').append(actionRow(s.idle, { amounts: false, remove: false, title: false }));
+  }
+
+  // ---- Rows (tip menu, idle, goals) ----
+  function field(label, html, cls = '') { return `<label class="${cls}">${label}${html}</label>`; }
+  function patternSelect(value) {
+    const list = patterns.length ? patterns : [value].filter(Boolean);
+    const options = list.includes(value) ? list : [value, ...list].filter(Boolean);
+    return `<select data-k="pattern">${options.map((p) => `<option ${p === value ? 'selected' : ''}>${escapeHtml(p)}</option>`).join('')}</select>`;
+  }
+  const num = (k, v, min, max, step) => `<input type="number" data-k="${k}" value="${v ?? ''}" min="${min}" max="${max}" step="${step}">`;
+  const pctInput = (k, v) => `<input type="number" data-k="${k}" data-pct value="${Math.round((v ?? 0) * 100)}" min="0" max="100" step="1">`;
+
+  function actionRow(item, { amounts, remove, onRemove, title = true }) {
+    const row = document.createElement('div');
+    row.className = 'row';
+    row.innerHTML = [
+      title ? field('Naam', `<input type="text" data-k="name" value="${escapeHtml(item.name ?? '')}" maxlength="40">`, 'wide') : '',
+      amounts ? field('Min tokens', num('min', item.min, 1, 1000000, 1)) : '',
+      amounts ? field('Max tokens', num('max', item.max, 1, 1000000, 1)) : '',
+      field('Patroon', patternSelect(item.pattern), 'wide'),
+      field('Snelheid %', pctInput('speed', item.speed)),
+      field('Diepte %', pctInput('depth', item.depth)),
+      field('Slag %', pctInput('stroke', item.stroke)),
+      field('Sensation', num('sensation', item.sensation ?? 0, -1, 1, 0.1)),
+      field('Seconden', num('seconds', item.seconds ?? 30, 1, 3600, 1)),
+      amounts ? field('Bij meerdere tips', `<select data-k="mode">
+        <option value="queue" ${item.mode === 'queue' || !item.mode ? 'selected' : ''}>Wachtrij</option>
+        <option value="replace" ${item.mode === 'replace' ? 'selected' : ''}>Vervangen</option>
+        <option value="stack" ${item.mode === 'stack' ? 'selected' : ''}>Optellen</option></select>`) : '',
+      remove ? '<button class="remove" type="button">Verwijderen</button>' : '',
+    ].join('');
+    for (const input of row.querySelectorAll('[data-k]')) {
+      input.oninput = input.onchange = () => {
+        const k = input.dataset.k;
+        let v = input.type === 'number' ? Number(input.value) : input.value;
+        if ('pct' in input.dataset) v = Math.min(100, Math.max(0, v)) / 100;
+        item[k] = v;
+        markDirty();
+      };
+    }
+    if (remove) row.querySelector('.remove').onclick = () => { onRemove(); markDirty(); };
+    return row;
+  }
+
+  function controlRow(item, onRemove) {
+    const row = document.createElement('div');
+    row.className = 'row';
+    row.innerHTML = [
+      field('Naam', `<input type="text" data-k="name" value="${escapeHtml(item.name ?? '')}" maxlength="40">`, 'wide'),
+      field('Min tokens', num('min', item.min, 1, 1000000, 1)),
+      field('Max tokens', num('max', item.max, 1, 1000000, 1)),
+      field('Minuten controle', `<input type="number" data-k="minutes" value="${Math.round((item.seconds ?? 180) / 6) / 10}" min="0.5" max="60" step="0.5">`),
+      field('Bij meerdere tips', `<select data-k="mode">
+        <option value="queue" ${item.mode !== 'replace' ? 'selected' : ''}>Wachtrij</option>
+        <option value="replace" ${item.mode === 'replace' ? 'selected' : ''}>Vervangt een gewone actie</option></select>`, 'wide'),
+      '<button class="remove" type="button">Verwijderen</button>',
+    ].join('');
+    for (const input of row.querySelectorAll('[data-k]')) {
+      input.oninput = input.onchange = () => {
+        const k = input.dataset.k;
+        if (k === 'minutes') item.seconds = Math.round(Number(input.value) * 60);
+        else item[k] = input.type === 'number' ? Number(input.value) : input.value;
+        markDirty();
+      };
+    }
+    row.querySelector('.remove').onclick = () => { onRemove(); markDirty(); };
+    return row;
+  }
+
+  function renderMenu(expand = -1) {
+    $('menu').innerHTML = '';
+    s.tipMenu.forEach((item, i) => {
+      const remove = () => { s.tipMenu.splice(i, 1); renderMenu(); };
+      const wrap = document.createElement('details');
+      wrap.open = expand === i;
+      const summary = document.createElement('summary');
+      function describe() {
+        const amount = item.min === item.max ? item.min : `${item.min}–${item.max}`;
+        summary.innerHTML = `<span>${escapeHtml(item.name || 'Naam ontbreekt')}<small>${escapeHtml(amount)} tokens · ${escapeHtml(item.seconds)} s</small></span>`;
+      }
+      describe();
+      wrap.append(summary);
+      wrap.addEventListener('input', describe);
+      wrap.addEventListener('change', describe);
+      const type = document.createElement('label');
+      type.className = 'check';
+      type.innerHTML = `Soort <select style="width:auto"><option value="action">Actie (patroon)</option><option value="control">Controle door tipper</option></select>`;
+      const select = type.querySelector('select');
+      select.value = item.type === 'control' ? 'control' : 'action';
+      select.onchange = () => {
+        if (select.value === 'control') {
+          s.tipMenu[i] = { type: 'control', name: 'Controle', min: item.min, max: item.max, seconds: 180, mode: 'queue' };
+        } else {
+          s.tipMenu[i] = { type: 'action', name: item.name, min: item.min, max: item.max, pattern: patterns[0] ?? 'Simple Stroke', speed: 0.3, depth: 0.6, stroke: 0.5, sensation: 0, seconds: 30, mode: 'queue' };
+        }
+        markDirty(); renderMenu(i);
+      };
+      wrap.append(type, item.type === 'control' ? controlRow(item, remove) : actionRow(item, { amounts: true, remove: true, onRemove: remove }));
+      $('menu').append(wrap);
+    });
+    if (!s.tipMenu.length) $('menu').innerHTML = '<p class="hint">Nog geen acties: tips tellen dan alleen mee voor goals.</p>';
+  }
+
+  function renderGoals() {
+    $('goals').innerHTML = '';
+    s.goals.forEach((goal, i) => {
+      const row = document.createElement('div');
+      row.className = 'row';
+      const reward = goal.action;
+      row.innerHTML = [
+        field('Naam', `<input type="text" data-k="name" value="${escapeHtml(goal.name ?? '')}" maxlength="60">`, 'wide'),
+        field('Tokens', num('tokens', goal.tokens, 1, 10000000, 1)),
+        field('Beloning', `<select data-k="reward"><option value="">Geen</option>${(patterns.length ? patterns : [reward?.pattern].filter(Boolean))
+          .map((p) => `<option ${reward?.pattern === p ? 'selected' : ''}>${escapeHtml(p)}</option>`).join('')}</select>`, 'wide'),
+        reward ? field('Snelheid %', `<input type="number" data-r="speed" value="${Math.round((reward.speed ?? 0.3) * 100)}" min="0" max="100">`) : '',
+        reward ? field('Seconden', `<input type="number" data-r="seconds" value="${reward.seconds ?? 60}" min="1" max="3600">`) : '',
+        '<button class="remove" type="button">Verwijderen</button>',
+      ].join('');
+      row.querySelector('[data-k=name]').oninput = (e) => { goal.name = e.target.value; markDirty(); };
+      row.querySelector('[data-k=tokens]').oninput = (e) => { goal.tokens = Number(e.target.value); markDirty(); };
+      row.querySelector('[data-k=reward]').onchange = (e) => {
+        goal.action = e.target.value ? { ...(goal.action ?? { speed: 0.3, depth: 0.6, stroke: 0.5, seconds: 60 }), pattern: e.target.value } : undefined;
+        markDirty(); renderGoals();
+      };
+      for (const input of row.querySelectorAll('[data-r]')) {
+        input.oninput = () => {
+          goal.action[input.dataset.r] = input.dataset.r === 'speed' ? Number(input.value) / 100 : Number(input.value);
+          markDirty();
+        };
+      }
+      row.querySelector('.remove').onclick = () => { s.goals.splice(i, 1); markDirty(); renderGoals(); };
+      $('goals').append(row);
+    });
+    if (!s.goals.length) $('goals').innerHTML = '<p class="hint">Geen goals.</p>';
+  }
+
+  function renderSites(siteNames) {
+    $('sites').innerHTML = '';
+    for (const site of siteNames) {
+      s.sites[site] ??= { tokenValue: 1 };
+      slider($('sites'), {
+        id: `site-${site}`, label: site, min: 0.1, max: 3, step: 0.05,
+        get: () => s.sites[site].tokenValue, set: (v) => { s.sites[site].tokenValue = v; },
+        format: (v) => `×${v.toFixed(2)}`,
+      });
+    }
+  }
+
+  function renderOverlay() {
+    const o = s.overlay;
+    $('overlay').innerHTML = `
+      <fieldset style="margin:0"><legend>Positie</legend><div class="choices" style="grid-template-columns:1fr 1fr">
+        <label class="choice"><input type="radio" name="side" value="left" ${o.side === 'left' ? 'checked' : ''}><span>Linksonder</span></label>
+        <label class="choice"><input type="radio" name="side" value="right" ${o.side === 'right' ? 'checked' : ''}><span>Rechtsonder</span></label>
+      </div></fieldset>
+      <label class="check"><input type="checkbox" data-o="showTips" ${o.showTips ? 'checked' : ''}> Laatste tips tonen</label>
+      <label class="check"><input type="checkbox" data-o="showNames" ${o.showNames ? 'checked' : ''}> Namen van tippers tonen (anders "iemand")</label>
+      <label class="check"><input type="checkbox" data-o="showStroke" ${o.showStroke ? 'checked' : ''}> Live slagbalk tonen</label>
+      <label class="check"><input type="checkbox" data-o="showMenu" ${o.showMenu ? 'checked' : ''}> Tipmenu met bedragen tonen <span class="hint">(uit laten bij multistreamen)</span></label>`;
+    for (const input of $('overlay').querySelectorAll('[name=side]')) input.onchange = () => { o.side = input.value; markDirty(); };
+    for (const input of $('overlay').querySelectorAll('[data-o]')) input.onchange = () => { o[input.dataset.o] = input.checked; markDirty(); };
+    slider($('overlay'), { id: 'scale', label: 'Grootte', min: 0.5, max: 2.5, step: 0.05, get: () => o.scale, set: (v) => { o.scale = v; }, format: (v) => `${Math.round(v * 100)}%` });
+  }
+
+  function renderRemote() {
+    const r = s.remoteControl;
+    const radios = (name, legend, options) => `<fieldset><legend>${legend}</legend><div class="choices">${options.map(([value, title, help, recommended]) => `
+      <label class="choice"><input type="radio" name="rc-${name}" value="${value}" ${r[name] === value ? 'checked' : ''}>
+        <span>${title}${recommended ? '<span class="tag">aanbevolen</span>' : ''}<small>${help}</small></span></label>`).join('')}</div></fieldset>`;
+    const chosen = new Set(r.patterns ?? []);
+    const list = patterns.filter((p) => p !== 'None');
+    $('remote').innerHTML = [
+      '<details open><summary>Toegang en bediening</summary>',
+      radios('approval', 'Goedkeuren', [
+        ['manual', 'Ik keur elke controle-tip zelf goed', 'Het panel toont een melding; pas na Goedkeuren komt er een link.', true],
+        ['auto', 'Automatisch', 'De link staat meteen klaar in het panel.'],
+      ]),
+      radios('allow', 'Wat de bediener mag', [
+        ['patterns', 'Patroon en snelheid', 'De kijker kiest het patroon en de snelheid. Diepte en slag staan vast op de waarden hieronder.', true],
+        ['patterns-sliders', 'Patronen en schuifjes', 'De bediener kiest ook snelheid, diepte en slag, tot de maxima hieronder.'],
+      ]),
+      `<label class="check"><input type="checkbox" id="rc-manual" ${r.manual ? 'checked' : ''}> Muisbediening toestaan</label>
+        <p class="hint">De kijker houdt de knop ingedrukt en sleept naar een positie binnen de ingestelde grenzen. Loslaten stopt de beweging.</p>`,
+      '</details><details><summary>Toegestane patronen</summary>',
+      `<fieldset><legend>Patronen die de bediener mag kiezen</legend>
+        <p class="hint">Zonder selectie zijn alle patronen toegestaan. Tik op ? voor een voorbeeld van vijf seconden zonder de machine te bewegen.${list.length ? '' : ' (Machine niet verbonden: patronen verschijnen zodra hij verbonden is.)'}</p>
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:2px 12px">
+          ${list.map((p, i) => {
+            const detail = patternDetails.get(p);
+            return `<div class="pattern-option">
+              <label class="check"><input type="checkbox" data-rp="${escapeHtml(p)}" ${chosen.has(p) ? 'checked' : ''}> ${escapeHtml(p)}</label>
+              <button type="button" class="pattern-info" aria-label="Voorbeeld van ${escapeHtml(p)}" aria-describedby="pattern-tip-${i}" aria-expanded="false">?</button>
+              <span class="pattern-tip" role="tooltip" id="pattern-tip-${i}">
+                ${detail?.plot ? `<svg viewBox="0 0 120 36" aria-label="Gesimuleerde beweging" role="img"><polyline points="${escapeHtml(detail.plot)}" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>` : ''}
+                ${escapeHtml(detail?.description || 'Voor dit patroon is nog geen voorbeeld beschikbaar.')}
+              </span>
+            </div>`;
+          }).join('')}
+        </div></fieldset>`,
+      '</details><details><summary>Grenzen en startwaarden</summary>',
+      '<fieldset><legend>Maximum voor de bediener</legend><p class="hint">Komt nooit boven je comfortgrenzen uit.</p><div id="rc-max"></div></fieldset>',
+      '<fieldset><legend>Startsnelheid en vaste waarden of startwaarden</legend><div id="rc-fixed"></div></fieldset>',
+      '</details><details><summary>Geldigheid en linkadres</summary>',
+      '<fieldset><legend>Tijden</legend><div id="rc-times"></div></fieldset>',
+      `<fieldset><legend>Adres van de links</legend>
+        <input type="text" id="rc-url" value="${escapeHtml(r.publicUrl ?? '')}" spellcheck="false">
+        <p class="hint">Laat 127.0.0.1 staan voor lokale tests. Start in het paneel een gratis testtunnel om tijdelijk via internet te delen. De tunnel overschrijft dit adres alleen zolang hij actief is.</p></fieldset></details>`,
+    ].join('');
+    for (const input of $('remote').querySelectorAll('input[type=radio]')) {
+      input.onchange = () => { r[input.name.slice(3)] = input.value; markDirty(); };
+    }
+    $('rc-manual').onchange = (e) => { r.manual = e.target.checked; markDirty(); };
+    for (const input of $('remote').querySelectorAll('[data-rp]')) {
+      input.onchange = () => {
+        r.patterns = [...$('remote').querySelectorAll('[data-rp]:checked')].map((x) => x.dataset.rp);
+        markDirty();
+      };
+    }
+    $('rc-url').oninput = (e) => { r.publicUrl = e.target.value.trim(); markDirty(); };
+    for (const [key, label] of [['maxSpeed', 'Snelheid'], ['maxDepth', 'Diepte'], ['maxStroke', 'Slaglengte']]) {
+      slider($('rc-max'), { id: `rc-${key}`, label, min: 0.05, max: 1, step: 0.01, get: () => r[key], set: (v) => { r[key] = v; }, format: pct });
+    }
+    for (const [key, label] of [['speed', 'Snelheid'], ['depth', 'Diepte'], ['stroke', 'Slaglengte']]) {
+      slider($('rc-fixed'), { id: `rc-${key}`, label, min: 0, max: 1, step: 0.01, get: () => r[key], set: (v) => { r[key] = v; }, format: pct });
+    }
+    slider($('rc-times'), { id: 'rc-link', label: 'Link geldig (openen binnen)', min: 1, max: 60, step: 1, get: () => r.linkValidMinutes, set: (v) => { r.linkValidMinutes = v; }, format: (v) => `${v} min` });
+    slider($('rc-times'), { id: 'rc-wait', label: 'Wachten op de bediener', min: 10, max: 300, step: 5, get: () => r.waitSeconds, set: (v) => { r.waitSeconds = v; }, format: (v) => `${v} s` });
+  }
+
+  let siteNames = [];
+  function renderAll() {
+    renderLimits(); renderBehavior(); renderMenu(); renderRemote(); renderGoals(); renderSites(siteNames); renderOverlay();
+    $('errors').innerHTML = '';
+  }
+
+  $('add-item').onclick = () => {
+    const last = s.tipMenu.at(-1);
+    const min = last ? (last.max ?? last.min) + 1 : 10;
+    s.tipMenu.push({ name: 'Nieuwe actie', min, max: min + 24, pattern: patterns[0] ?? 'Simple Stroke', speed: 0.3, depth: 0.6, stroke: 0.5, sensation: 0, seconds: 30, mode: 'queue' });
+    markDirty(); renderMenu(s.tipMenu.length - 1);
+    $('menu').lastElementChild.querySelector('[data-k=name]').select();
+  };
+  $('add-goal').onclick = () => { s.goals.push({ name: `Goal ${s.goals.length + 1}`, tokens: 500 }); markDirty(); renderGoals(); };
+  $('reset').onclick = () => {
+    if (!confirm('Alle niet-opgeslagen wijzigingen in alle categorieën wissen?')) return;
+    s = clone(saved); dirty = false; renderAll(); status('Wijzigingen ongedaan gemaakt'); };
+  $('save').onclick = async () => {
+    saving = true;
+    const submitted = JSON.stringify(s);
+    status('Opslaan…');
+    try {
+      const result = await api('POST', s);
+      if (result.errors?.length) {
+        $('errors').innerHTML = result.errors.map((e) => `<li>${escapeHtml(e)}</li>`).join('');
+        showError(result.errors[0]);
+        status('Controleer de meldingen hieronder', 'err');
+        return;
+      }
+      if (!result.settings) throw new Error(result.error ?? 'Opslaan mislukt');
+      saved = clone(result.settings);
+      if (JSON.stringify(s) !== submitted) {
+        $('errors').replaceChildren();
+        status('Er zijn nog nieuwere wijzigingen om op te slaan.');
+        return;
+      }
+      s = clone(result.settings);
+      dirty = false;
+      renderAll();
+      status('Opgeslagen en direct actief', 'ok');
+    } catch (error) {
+      status(error.message, 'err');
+    } finally {
+      saving = false;
+      $('save').disabled = $('reset').disabled = !dirty;
+    }
+  };
+  addEventListener('beforeunload', (e) => { if (dirty) e.preventDefault(); });
+
+  api('GET').then((result) => {
+    if (!result.settings) throw new Error(result.error ?? 'Laden mislukt');
+    patterns = result.patterns ?? [];
+    patternDetails = new Map((result.patternDetails ?? []).map((detail) => [detail.name, detail]));
+    siteNames = [...new Set([...(result.sites ?? []), ...Object.keys(result.settings.sites ?? {})])];
+    saved = clone(result.settings);
+    s = clone(result.settings);
+    renderAll();
+    status(patterns.length ? 'Alles opgeslagen' : 'Machine niet verbonden: patroonnamen zijn niet te kiezen');
+  }).catch((error) => status(error.message, 'err'));
+</script>
+</body>
+</html>
