@@ -4,11 +4,25 @@ An alternative firmware for the [OSSM](https://github.com/KinkyMakers/OSSM-hardw
 Rust: smooth, jerk-limited motion, 15 patterns you can shape while they play, and remotes over
 ESP-NOW and Bluetooth.
 
-This is a fork of [ossm-rs/ossm](https://github.com/ossm-rs/ossm). It adds an optional **WiFi
-connection**: a live viewer in your browser, an encrypted WebSocket for your own apps, and
-home WiFi set up from the [M5 remote](https://github.com/kinkyGameIndustry/OSSM-M5-Remote/tree/home-wifi-channel).
-Everything marked 🆕 is new in this fork; without the WiFi feature the firmware behaves like
-upstream.
+## What this firmware adds
+
+This fork of [OSSM-rs](https://github.com/ossm-rs/ossm) adds the `feat/websocket-telemetry` branch. It
+lets you **watch and control the machine from a phone or computer**. The ESP32-S3 serves
+the interface itself. Once the OSSM is on your Wi-Fi, open [ossm.local](http://ossm.local/)
+on the same network. The built-in viewer needs no separate server or cloud account.
+
+| Feature | What you can do |
+|---|---|
+| [Wi-Fi and Bluetooth setup](#getting-the-machine-on-your-wifi) | Join your home network with Home Assistant's **Improv via BLE**, a compatible M5 remote or build settings. If the network is unavailable, the machine falls back to direct control. |
+| [Live web interface](#the-live-viewer) | Compare movement with the expected pattern, check calibration and faults, or try a pattern in **Preview** without moving the machine. |
+| [Mouse and touch control](#move-the-rod-with-a-mouse-or-finger) | Drag the rod tip in **Live** to set a position. The firmware updates the target during motion and holds the final position. |
+| [Encrypted WebSocket](#building-apps) | Stream motion samples at 100 Hz, read machine status and build a controller using the same commands as the viewer. |
+| [M5 remote](https://github.com/kinkyGameIndustry/OSSM-M5-Remote/tree/home-wifi-channel) | Read the machine's pattern list, select patterns by name and open the viewer from a QR code. |
+| [Status LED](#status-led-colors) | On OSSM Alt, see when Wi-Fi is connecting, setup is available or an app has control. |
+
+The optional [Tip Control app](apps/ossm-tip-control/README.md) runs on your computer.
+It uses the WebSocket for tip actions, an OBS overlay and temporary viewer controls.
+The app has its own settings and access links.
 
 ![The live viewer](docs/images/websocket-telemetry/1-live.png)
 
@@ -33,10 +47,6 @@ upstream.
 | **15 patterns** | From a simple stroke to Knot, Stutter and Humanize, see [Patterns](#patterns). Speed, depth, stroke and sensation change live while a pattern plays |
 | **Remotes** | The [M5 remote](https://github.com/kinkyGameIndustry/OSSM-M5-Remote/tree/home-wifi-channel) over ESP-NOW, and Bluetooth (the OSSM Bluetooth service) |
 | **Status LED** | One color per state, blink codes for faults, see [Status LED colors](#status-led-colors) |
-| 🆕 **Live viewer** | http://ossm.local/ in your browser: the machine's movement in real time, the expected trajectory of the pattern, its settings and status (calibration, faults, torque), and optionally control |
-| 🆕 **Apps** | An encrypted WebSocket with position (100 times per second), settings and status, and control with a code. Examples in JavaScript and Python |
-| 🆕 **Home WiFi from the remote** | The M5 remote sends your WiFi to the machine over an encrypted Bluetooth link; no typing passwords into firmware |
-| 🆕 **Every pattern on the M5 remote** | The remote reads the pattern list from the machine, and the chosen pattern is exactly the one that plays (older versions mixed up some patterns) |
 
 ## Supported Hardware
 
@@ -61,7 +71,21 @@ Motors: 57AIM series (RS485/Modbus or step/dir).
 There are no pre-built binaries yet: build and flash from source.
 
 1. Set up the tools once, see [Set up your environment](#set-up-your-environment).
-2. Connect the board with USB and run, with your board's name:
+2. To enable Wi-Fi, create a local `.env` file next to the `justfile` before building.
+
+   ```sh
+   OSSM_WEBSOCKET=1                 # build in WiFi, the viewer and the WebSocket
+   # Optional: network credentials instead of Bluetooth setup
+   # OSSM_WIFI_SSID=MyNetwork
+   # OSSM_WIFI_PASSWORD=secret
+   # Optional: your own access key for apps (43 characters, see the docs)
+   # OSSM_WS_KEY=...
+   ```
+
+   Leave the network credentials out to set up Wi-Fi over Bluetooth. Keep `.env` and any
+   firmware images built with private credentials out of public repositories.
+
+3. Connect the board over USB and run the following command with your board name.
 
    ```sh
    just flash ossm-alt        # build, flash and show the log
@@ -69,20 +93,6 @@ There are no pre-built binaries yet: build and flash from source.
 
    `just build ossm-alt` only builds. `just flash ossm-alt sim` flashes a simulated motor, to
    try things without the machine moving.
-
-3. 🆕 **With WiFi** (optional): create a file `.env` next to the `justfile` before step 2:
-
-   ```sh
-   OSSM_WEBSOCKET=1                 # build in WiFi, the viewer and the WebSocket
-   # Optional: a fixed network instead of setting it from the M5 remote
-   # OSSM_WIFI_SSID=MyNetwork
-   # OSSM_WIFI_PASSWORD=secret
-   # Optional: your own access key for apps (43 characters, see the docs)
-   # OSSM_WS_KEY=...
-   ```
-
-   Without a network the machine works directly with its remotes, exactly as without WiFi,
-   until you choose home WiFi on the M5 remote.
 
 ## Using The Machine
 
@@ -132,31 +142,56 @@ message, is in [docs/websocket-telemetry.md](docs/websocket-telemetry.md).
 
 ### Getting The Machine On Your WiFi
 
-ESP-NOW (the M5 remote) only works when both sides use the same radio channel, and on a WiFi
-network the machine must use the router's channel. So the machine is either **direct**
-(no WiFi, channel 1, the default) or on your **home WiFi** together with the remote.
+Choose one setup method. The firmware remembers the network in flash. Saved settings take
+precedence over credentials supplied at build time.
 
-| Way | How |
+| Method | How to connect |
 |---|---|
-| **M5 remote** (recommended) | Set up the network on the remote, tick *WiFi* in its Settings and press Save within 2 minutes after switching the machine on. Step by step with screens in the [remote's README](https://github.com/kinkyGameIndustry/OSSM-M5-Remote/tree/home-wifi-channel#-home-wifi-and-the-live-viewer) |
-| **`.env`** | `OSSM_WIFI_SSID` and `OSSM_WIFI_PASSWORD` at build time |
-| **Any Bluetooth app** | The same Bluetooth characteristics the remote uses, see the [docs](docs/websocket-telemetry.md#from-the-m5-remote) |
+| **Improv via BLE** | With the machine stationary and Bluetooth available, select the OSSM in Home Assistant's **Improv via BLE** integration or another Improv client. Choose the network and submit its password. |
+| **M5 remote** | Configure the network on the [compatible remote](https://github.com/kinkyGameIndustry/OSSM-M5-Remote/tree/home-wifi-channel), select **WiFi** and press **Save**. The remote uses the router's channel for ESP-NOW. |
+| **Build settings** | Set `OSSM_WIFI_SSID` and `OSSM_WIFI_PASSWORD` in `.env` before flashing. |
 
-The machine only accepts a new WiFi choice during the first 2 minutes after switching on, while
-it stands still, and only over an encrypted (paired) Bluetooth link. If it can not reach the
-network within 30 seconds (router off), it works directly until its next start.
+**Improv sends Wi-Fi credentials over an unencrypted Bluetooth link.** Use it in a trusted
+location. The M5 remote's OSSM service uses an encrypted BLE link. Improv configures Wi-Fi
+only and grants no motion control.
+
+After successful Bluetooth setup, the firmware waits at least five seconds and restarts
+once the settings are saved and the motor is off. This frees Bluetooth memory and reduces
+radio contention during live dragging. On a normal boot with working Wi-Fi, the OSSM can
+therefore disappear from Bluetooth discovery. Open [ossm.local](http://ossm.local/) instead.
+
+If no network is configured, Bluetooth is available for setup. If the saved network remains
+unreachable for 30 seconds, the OSSM enables Bluetooth and switches to direct ESP-NOW on
+channel 1. It retries the saved network every two minutes while stationary.
 
 ### The Live Viewer
 
-Open **http://ossm.local/** (or the IP address from the log or the remote). The easiest way is
-the QR code on the M5 remote: it contains the access key and the control code.
+1. On the same network, open [http://ossm.local/](http://ossm.local/). If the name does
+   not resolve, use the IP address shown by the remote or serial log.
+2. Enter the **access key** when prompted, or scan the M5 remote's private viewer QR code.
+   **Live** shows the rod, recent motion, the expected trajectory and machine status.
+   **Preview** simulates a pattern in the browser without sending motion commands.
+3. To operate the machine, select **Live → 🔒 Control** and enter the six-digit control
+   code. The header changes to **In control**. **Play**, **Pause** and **Stop** appear
+   below the machine drawing. You can now adjust speed, depth, stroke and sensation.
 
-| | |
-|---|---|
-| **Live** | The machine drawn in real time, a chart of the last 10 seconds, and the expected trajectory for the current settings |
-| **Machine status** | Motor, calibration (not calibrated / calibrating / calibrated), faults, torque limit, position, uptime, connected apps |
-| **Preview** | Try patterns and settings without changing the machine |
-| **🔒 Control** | With the control code: play, pause, stop, choose patterns and change the settings. The machine stops when the page closes or loses the connection |
+**Missing buttons?** Check that the page says **connected** and that **Live** is selected.
+A connected viewer can be read-only. If another tab or Tip Control owns the session,
+release control there first. See [access and control codes](#security).
+
+### Move the rod with a mouse or finger
+
+**Dragging in Live moves the physical machine.** The first move after power-up or Stop can
+start homing. Check the travel path and settings before touching the drawing.
+
+1. With **In control** visible, set speed, depth and stroke. Grab the **tip of the rod**
+   in the drawing and drag horizontally. On a touchscreen, press and slide the tip.
+2. The firmware replaces the current target as you drag. Depth sets the deepest point
+   and stroke sets how far back you can move. For example, 70% depth and 30% stroke
+   give a range of 40–70% of travel.
+3. Release to send the final target. The machine can finish moving to it and hold there.
+   **Pause** interrupts motion while keeping calibration. **Play** returns to the selected
+   pattern. **Stop** disables the motor and the next start requires homing.
 
 ![Machine status and control](docs/images/websocket-telemetry/8-status.png)
 
@@ -166,11 +201,16 @@ the QR code on the M5 remote: it contains the access key and the control code.
 |---|---|
 | **Access key** | Every viewer and app needs the machine's access key. The machine makes it at its first start and keeps it. Without it the connection is refused |
 | **Encryption** | After a handshake that proves the key (the key itself is never sent), every message is encrypted and authenticated (ChaCha20-Poly1305) |
-| **Control code** | Controlling also needs a 6-digit code, new at every start. Only one app controls at a time; it must send a sign of life every 2 seconds or the machine stops |
-| **Bluetooth** | The WiFi password, the key and the code only travel over an encrypted (paired) link |
+| **Control code** | Only one WebSocket client can control the machine at a time. If it disconnects or stays silent for two seconds, the firmware pauses motion and releases control. |
 
-Where to find the key: the M5 remote's QR code, the log at every start
-(`WebSocket access key: …`), or your own `OSSM_WS_KEY`. Erase the flash to get a new one.
+The serial startup log prints **WebSocket access key** and **Control code**. A compatible M5
+remote can also include both in its viewer QR code. The access key normally persists across
+boots. The six-digit code changes on restart unless the firmware was built with a fixed
+`OSSM_CONTROL_CODE`. After the automatic Wi-Fi setup restart, use the current code.
+
+Keep the QR code, logs and keys private. The viewer remembers accepted credentials in the
+browser. Use a trusted local network because the viewer page itself loads over HTTP.
+See [security and credential handling](docs/websocket-telemetry.md#security).
 
 ### Building Apps
 
@@ -183,7 +223,10 @@ Connect to `ws://ossm.local/ws`, do the handshake, and you receive:
 | `state` | On change, at least every second | Pattern, speed, depth, stroke, sensation, engine state |
 | `status` | On change, at least every second | Motor, calibration, faults, torque, uptime, clients, who controls |
 
-and with the control code you can send `play`, `pause`, `resume`, `stop` and `set`.
+After authentication, send `play`, `pause`, `resume`, `stop` or `set`. If `hello.manual` is
+true, `{"type":"move","position":0.42}` requests 42% of travel within the active range.
+See the [command reference](docs/websocket-telemetry.md#messages-from-the-client) for
+manual acceleration, heartbeat and authentication details.
 
 Ready-made code: [`ossm-secure.js`](ossm/crates/web-telemetry/assets/ossm-secure.js)
 (JavaScript, no dependencies), [`scripts/ossm_secure.py`](scripts/ossm_secure.py) (Python) and
@@ -228,8 +271,8 @@ never in red. Without WiFi in the build, the LED behaves exactly as above.
 | --- | --- |
 | One cyan blip every second | Joining the home WiFi. |
 | Steady cyan for one second | Just joined the home WiFi; after that only the machine's color shows. |
-| Two cyan blips every three seconds | The home WiFi could not be joined within 30 seconds: working directly until the next start. |
-| One white blip every two seconds | A remote may send WiFi settings now (the first 2 minutes after switching on, while the machine stands still). WiFi blips take precedence. |
+| Two cyan blips every three seconds | The home WiFi could not be joined within 30 seconds: direct mode while waiting to retry. |
+| One white blip every two seconds | A remote may send WiFi settings now (while stationary during the first two minutes or while home Wi-Fi is unavailable). WiFi blips take precedence. |
 | Slowly breathing (dimming and brightening) | An app or the viewer is in control and can move the machine. Shown in every state, in the state's own color. |
 
 Too bright? Build with `OSSM_LED_BRIGHTNESS` set from 1 to 255 (default 255), e.g. in `.env`:

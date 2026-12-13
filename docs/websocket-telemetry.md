@@ -10,7 +10,7 @@ calibration (homing), faults, torque limit and connections.
 
 The connection is **encrypted and authenticated**: only apps that know the machine's access key
 can connect, and nobody else on the network can read or change the messages, see
-[Security](#security). **Controlling** the machine also needs a code that is new at every start,
+[Security](#security). **Controlling** the machine also needs a six-digit code,
 see [Control](#control).
 
 Supported on the ESP32-S3 firmware (`ossm-alt`, `waveshare`, `seeed-xiao`).
@@ -35,10 +35,25 @@ just flash ossm-alt
 The machine is either in **direct** mode (no WiFi, the M5 remote talks to it on channel 1, like
 without this feature) or in **home WiFi** mode. It starts in, in order:
 
-1. the mode a remote sent over Bluetooth (stored in flash), see below
+1. the mode saved via the M5 remote or Improv (stored in flash), see below
 2. home WiFi, if `OSSM_WIFI_SSID` / `OSSM_WIFI_PASSWORD` were set at build time (setting
    `OSSM_WIFI_SSID` in `.env` also enables the feature)
 3. direct
+
+### Improv via BLE and Home Assistant
+
+When no home network is configured, or the saved network cannot be reached for 30 seconds,
+the ESP32-S3 enables Bluetooth. While the machine is stationary, select the OSSM in
+**Improv via BLE** in Home Assistant or another Improv client and submit the network
+credentials. The Improv service only configures Wi-Fi. It does not expose the WebSocket
+key, control code or motion commands.
+
+**Improv requires no pairing and transmits the Wi-Fi password without BLE encryption.**
+Use a trusted location or the encrypted OSSM service below. A successful Wi-Fi setup
+over Bluetooth triggers a restart after at least five seconds, once settings are saved
+and the motor is disabled. A normal boot on working home Wi-Fi leaves Bluetooth off to
+free memory and reduce radio contention. Reconnect at [ossm.local](http://ossm.local/)
+after the restart.
 
 ### From The M5 Remote
 
@@ -52,15 +67,13 @@ the viewer address with the access key and the control code as a QR code.
 | 1. Tick WiFi, Save | 2. Paired, sent | 3. Connected | 4. Viewer QR code |
 |---|---|---|---|
 | <img src="https://raw.githubusercontent.com/kinkyGameIndustry/OSSM-M5-Remote/home-wifi-channel/image/wifi/03-direct.png" width="180"> | <img src="https://raw.githubusercontent.com/kinkyGameIndustry/OSSM-M5-Remote/home-wifi-channel/image/wifi/07-joining.png" width="180"> | <img src="https://raw.githubusercontent.com/kinkyGameIndustry/OSSM-M5-Remote/home-wifi-channel/image/wifi/08-connected.png" width="180"> | <img src="https://raw.githubusercontent.com/kinkyGameIndustry/OSSM-M5-Remote/home-wifi-channel/image/wifi/11-viewer-qr.png" width="180"> |
-| Within 2 minutes after the machine was switched on | Encrypted before the password is sent | The viewer address | Opens the viewer with control |
+| While Bluetooth setup is available | Encrypted before the password is sent | The viewer address | Opens the viewer with control |
 
 See the remote's README for every step.
 
-Bluetooth shares the radio with WiFi, and with both on the websocket's mouse control stuttered. So
-Bluetooth is only on when the machine has no working home WiFi: none set up, or not reachable within
-30 s (at the start, or after the connection was lost). It then also accepts new WiFi settings for as
-long as there is no home WiFi (otherwise within 2 minutes after the start), tries the home WiFi again
-every 2 minutes while standing still, and keeps Bluetooth on until the next restart.
+Both setup methods require Bluetooth to be active and the machine to be stationary.
+The setup window lasts two minutes from startup and stays open while there is no working
+home Wi-Fi. The encryption requirements below apply to the OSSM BLE service.
 
 Any BLE client can do the same with the OSSM BLE service (`522b443a-4f53-534d-0001-420badbabe69`):
 
@@ -75,16 +88,13 @@ Writes are rejected with:
 
 - *Insufficient Encryption* until the link is encrypted: pair first (LE Secure Connections,
   "just works"; nothing is bonded)
-- *Write Not Permitted* more than 2 minutes after the machine started, or while it is moving:
-  restart the machine to change the WiFi again
+- *Write Not Permitted* while moving or outside the setup window
 - *Value Not Allowed* for an invalid value
 
-The machine switches immediately, without restarting, and stores the mode once it stands still.
-
-If the machine can not join the home WiFi within 30 seconds (e.g. the router is off), it works
-directly on channel 1 until its next start and reports `home:unavailable`; the stored mode stays
-home WiFi. Trying longer would keep the radio hopping between channels, which interrupts ESP-NOW.
-Once connected it keeps reconnecting, e.g. while the router restarts.
+The machine applies the new mode and saves it in flash. If home Wi-Fi is unreachable
+for 30 seconds at startup or after a connection loss, it reports `home:unavailable`,
+switches ESP-NOW to channel 1 and enables Bluetooth. The saved network remains in flash.
+The firmware retries it every two minutes while stationary.
 
 On the OSSM Alt Edition the RGB status LED shows these states as short cyan blips over the
 machine's color (connecting, unavailable) and a white blip while remotes may change the WiFi;
@@ -111,8 +121,7 @@ It also sends the DHCP hostname `ossm`, so depending on your router `ossm`, `oss
 ### Notes
 
 - **M5 remote (ESP-NOW):** in home WiFi mode the radio uses the channel of your access point.
-  The M5 remote must be on the same channel, which the M5 remote fork takes care of. The BLE
-  remote is not affected.
+  The M5 remote must be on the same channel, which the M5 remote fork takes care of. Bluetooth availability depends on the Wi-Fi state described above.
 - Up to 3 WebSocket clients at the same time (`MAX_CLIENTS` in `ossm/crates/web-telemetry`).
   The server has 2 more connections, so the viewer still loads while they are connected.
 - The viewer files are sent compressed (gzip) with an `ETag`: a reload only checks whether
@@ -202,7 +211,7 @@ position  109.5 mm  velocity   227.2 mm/s  target  154.0 mm  (moving)
   affected. On your own home network this is not a practical concern.
 - Whoever has the key (or a photo of the QR code) can watch; give the link only to people you
   trust, and make a new key if it leaked. Control additionally needs the code, which changes at
-  every start.
+  every start unless a fixed code was configured.
 - The key is stored unencrypted in the machine's flash: someone with physical access can read it.
 
 ## Live Viewer
@@ -359,7 +368,7 @@ The pattern engine. Sent when it changes, and at least once per second.
 
 | Field       | Description                                                             |
 |-------------|-------------------------------------------------------------------------|
-| `engine`    | `idle`, `homing`, `ready`, `playing` or `paused`                        |
+| `engine`    | `idle`, `homing`, `ready`, `playing`, `manual` or `paused`                        |
 | `pattern`   | Index into `patterns`, `null` when no pattern is selected               |
 | `depth`     | 0..1 of the machine range                                               |
 | `stroke`    | 0..1 of the machine range, limited to `depth`. Shallowest = depth − stroke |
@@ -399,14 +408,21 @@ The viewer shows it under *Machine status*:
 
 ## Control
 
-A client that knows the control code can control the machine. The code is 6 digits, new at
-every start, and only readable over an encrypted (paired) BLE link: the M5 remote shows it in its
-viewer QR code, as a link like `http://192.168.1.42/#key=<key>&code=042137` that unlocks the viewer.
+After the encrypted handshake, a client can request control with a six-digit code.
+The startup log prints `Control code`. Paired clients can read it over the encrypted
+OSSM BLE service while Bluetooth is available. The M5 viewer QR code can carry both
+credentials in the URL fragment (`#key=<key>&code=<code>`).
+
+By default the firmware generates a fresh code on every boot, including the restart after
+Bluetooth setup. A build with `OSSM_CONTROL_CODE` set to exactly six digits uses that fixed
+code instead. Keep it private along with the access key.
 
 ![Viewer in control](images/websocket-telemetry/7-control.png)
 
 In the viewer, *🔒 Control* asks for the code. While in control, Play/Pause/Stop appear and the
-pattern and settings change the machine.
+pattern and settings change the machine. In **Live**, drag the rod tip with a mouse or
+finger to send `move` targets. Releasing sends the final position, which the machine
+can finish moving to and hold. See [manual control](../README.md#move-the-rod-with-a-mouse-or-finger).
 
 ### Rules
 
