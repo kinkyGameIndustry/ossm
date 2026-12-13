@@ -135,6 +135,31 @@ pub(crate) fn core_1_stack_unused() -> Option<(usize, usize)> {
     Some((untouched * 4, words * 4))
 }
 static MOTION_READY: Signal<CriticalSectionRawMutex, bool> = Signal::new();
+/// Core 1 waits for this before starting the motion loop, so that its first
+/// steps (and the wakes they send to core 0) never overlap core 0's start-up.
+static CORE_1_GO: AtomicBool = AtomicBool::new(false);
+
+/// Core 1 runs outside esp-rtos. When it wakes a task of core 0 (a signal, a
+/// motion sample a websocket waits for), esp-rtos marks the task ready but
+/// asks the current core, core 1, to switch tasks, where nothing listens: core
+/// 0 only noticed at its next interrupt (and core 1's start-up raced with
+/// core 0's). So core 1 raises software interrupt 3 on core 0 after waking
+/// things, and this handler makes esp-rtos switch tasks there.
+#[esp_hal::handler(priority = Priority::Priority1)]
+fn wake_core_0() {
+    // SAFETY: only this handler and `nudge_core_0` use software interrupt 3
+    unsafe { esp_hal::interrupt::software::SoftwareInterrupt::<'static, 3>::steal() }.reset();
+    // esp-rtos's task switch interrupt on the ESP32-S3: CPU interrupt 7
+    // (Software0), as `esp_rtos` itself raises it to yield
+    // SAFETY: setting a pending CPU interrupt on this core
+    unsafe { esp_hal::xtensa_lx::interrupt::set(1 << 7) };
+}
+
+/// Lets core 0 run tasks core 1 has just woken (see [`wake_core_0`]).
+fn nudge_core_0() {
+    // SAFETY: as in `wake_core_0`
+    unsafe { esp_hal::interrupt::software::SoftwareInterrupt::<'static, 3>::steal() }.raise();
+}
 /// How far core 1 got starting up: 1 closure entered, 2 executor started,
 /// 3 motion task spawned, 4 ready signalled. Reported in the status.
 pub(crate) static CORE_1_STAGE: AtomicU8 = AtomicU8::new(0);
@@ -197,6 +222,8 @@ async fn motion_task(controller: &'static mut MotionController<'static, board::B
         if let Err(e) = controller.update().await {
             log::error!("Motion controller fault: {:?}", e);
         }
+        // The update published a sample and may have woken tasks on core 0
+        nudge_core_0();
         if first {
             diagnostics::mark(1, 24);
             first = false;
@@ -364,9 +391,16 @@ impl Platform for Esp32s3 {
         diagnostics::mark(0, 10);
         let controller = CONTROLLER.init(controller);
         diagnostics::mark(0, 11);
+        let mut wake = sw_int.software_interrupt3;
+        // Bound and enabled on this core, core 0
+        wake.set_interrupt_handler(wake_core_0);
+
         let second_core = move || {
             diagnostics::mark(1, 20);
             CORE_1_STAGE.store(1, Ordering::Relaxed);
+            while !CORE_1_GO.load(Ordering::Acquire) {
+                core::hint::spin_loop();
+            }
             let executor = InterruptExecutor::new(sw_int.software_interrupt2);
             let executor = EXECUTOR_CORE_1.init(executor);
             let spawner = executor.start(Priority::Priority2);
@@ -378,6 +412,7 @@ impl Platform for Esp32s3 {
             diagnostics::mark(1, 22);
 
             MOTION_READY.signal(true);
+            nudge_core_0();
             CORE_1_STAGE.store(4, Ordering::Relaxed);
 
             // The rest of core 1's time plans manual moves for the motion
@@ -411,6 +446,7 @@ impl Platform for Esp32s3 {
 
         // Not forever: a core 1 that does not start would leave the machine
         // without network, and so without any way to see why
+        CORE_1_GO.store(true, Ordering::Release);
         if embassy_time::with_timeout(Duration::from_secs(3), MOTION_READY.wait()).await.is_err() {
             self.boot_stage(255, 80, 0); // orange: motion loop did not start
             log::error!(
