@@ -56,6 +56,12 @@ the viewer address with the access key and the control code as a QR code.
 
 See the remote's README for every step.
 
+Bluetooth shares the radio with WiFi, and with both on the websocket's mouse control stuttered. So
+Bluetooth is only on when the machine has no working home WiFi: none set up, or not reachable within
+30 s (at the start, or after the connection was lost). It then also accepts new WiFi settings for as
+long as there is no home WiFi (otherwise within 2 minutes after the start), tries the home WiFi again
+every 2 minutes while standing still, and keeps Bluetooth on until the next restart.
+
 Any BLE client can do the same with the OSSM BLE service (`522b443a-4f53-534d-0001-420badbabe69`):
 
 | Characteristic                         | Access                      | Value |
@@ -300,10 +306,25 @@ Sent once, right after connecting.
 | `maxPosition`     | Highest position in mm from home (fully extended)             |
 | `maxVelocity`     | mm/s                                                          |
 | `manual`          | `true` when the `move` command (manual control) is supported  |
+| `acceleration`    | `true` when `set` accepts `acceleration` (manual control's acceleration limit) |
 | `maxAcceleration` | mm/s²                                                         |
 | `control`         | Whether clients can take control with the control code        |
 | `patterns`        | All patterns. `idx` matches `pattern` in the `state` message  |
 | `lastPanic`       | Only after a crash: `message` (with the code location) and `backtrace` (return addresses; decode with `xtensa-esp32s3-elf-addr2line -e` and the firmware ELF) of the panic that restarted the machine |
+
+### `bootlog`
+
+Only when the previous run left a log, i.e. after a restart that was not a power-on (a crash, a hang
+the watchdog ended, a flash): its last lines, in parts after `hello`, so the cause of a hang can be
+read without a serial port. The first line names the last start-up step each core reached.
+
+```json
+{"type":"bootlog","part":0,"text":"[start-up steps reached: core 0 14, core 1 24]\n[00:00:00.494] ..."}
+```
+
+A start that crashes or hangs within 20 s makes the next start a safe mode: the motion core is not
+started (the motor stays off, the status LED is red), but the network is, so `lastPanic`, `lastReset`
+and `bootlog` can be read.
 
 ### `motion`
 
@@ -323,6 +344,8 @@ the motor in that update. The motor follows it closely.
 | `acceleration` | mm/s² | 0 when not moving                                                                 |
 | `target`       | mm    | Where the current move is heading                                                 |
 | `torque`       | 0..1  | The motor's torque limit                                                          |
+| `w`            | µs    | Real time the sample was taken. Steps larger than 10 ms show the loop running late |
+| `busy`         | µs    | How long the previous motion controller update took (board I/O and planning); above 10 000 the loop runs late |
 
 Relative position (0..1, like the web simulator): `(position - minPosition) / (maxPosition - minPosition)`.
 
@@ -364,6 +387,9 @@ changes (checked 10 times per second), and at least once per second.
 | `uptime`      | Seconds since the machine started |
 | `heapFree`, `heapMin` | Free memory in bytes, now and the lowest since the start (when the platform reports it) |
 | `lastReset`   | Why the previous run ended: `reason` (`power on`, `panic`, `watchdog`, `brownout`, `software`, `usb`, `glitch`, `other`), and when known `uptime` (s) and `heapMin` of that run. A panic or a hang restarts the machine |
+| `stackUnused`, `stackSize` | Bytes of the motion core's stack never used since the start, and its size |
+| `mainStackUnused`, `mainStackSize` | The same for the main stack (core 0) |
+| `core1`       | Start-up of the motion core: `stage` (4 = running, 9 = not started: safe mode after a start that crashed or hung), the motion loop's `motion` stage and its `ticks` |
 | `clients`     | Connected WebSocket clients (at most 3) |
 | `control`     | `free`, `you` (this client controls) or `other` |
 
@@ -403,10 +429,12 @@ pattern and settings change the machine.
 | `{"type":"ping"}` | Keeps control (any message does) |
 | `{"type":"play","pattern":7}` | Play a pattern (`idx` from `hello`), also to switch patterns |
 | `{"type":"pause"}`, `{"type":"resume"}`, `{"type":"stop"}` | |
-| `{"type":"move","position":0.42}` | Move to a position (fraction of the range, 0–1) and hold it: manual control. Stops a pattern; homes first if needed. Uses the current speed (at least 2% of the max velocity). A new position replaces the target of the move in progress right away, so the machine follows a drag smoothly (at most 10 updates per second are passed on). `play` returns to a pattern, `pause` stops following. The state then shows `"engine":"manual"` |
+| `{"type":"move","position":0.42}` | Move to a position (fraction of the range, 0–1) and hold it: manual control. The position is kept within the set depth and stroke (`depth - stroke` to `depth`), the range patterns move in. Stops a pattern; homes first if needed. Uses the current speed (at least 2% of the max velocity). A new position replaces the target of the move in progress right away, so the machine follows a drag smoothly (at most 10 updates per second are passed on). `play` returns to a pattern, `pause` stops following. The state then shows `"engine":"manual"` |
 | `{"type":"set","speed":0.5,"depth":0.8,"stroke":0.4,"sensation":-0.2}` | Any of these: speed, depth, stroke 0..1, sensation -1..1 (same as in `state`) |
+| `{"type":"set","acceleration":0.05}` | Acceleration limit of manual control (`move`) as a fraction of `maxAcceleration`, 0.01–1 (default 0.1). STOP still brakes with the full acceleration. Kept until the machine restarts |
 
-Without control, commands are answered with `{"type":"error","message":"not in control"}`.
+Without control, commands are answered with `{"type":"error","message":"not in control"}`, except
+`move`, which is ignored silently (a client that just lost control may still send many).
 
 ```js
 import { startSession, decodeKey } from "http://ossm.local/ossm-secure.js";

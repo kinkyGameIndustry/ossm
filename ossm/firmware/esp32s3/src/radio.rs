@@ -1,5 +1,6 @@
 use embassy_executor::Spawner;
-use embassy_sync::blocking_mutex::raw::NoopRawMutex;
+use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, NoopRawMutex};
+use embassy_sync::signal::Signal;
 use embassy_sync::mutex::Mutex;
 use esp_hal::peripherals::{BT, WIFI};
 use esp_radio::ble::controller::BleConnector;
@@ -61,6 +62,18 @@ pub fn start(
         Mutex::<NoopRawMutex, _>::new(sender)
     );
 
+    // Bluetooth only when no WiFi network is configured: WiFi and Bluetooth
+    // share the radio, and with Bluetooth on the websocket's mouse targets
+    // arrived about twice as unevenly (median 190 ms apart instead of 100),
+    // which made mouse control stutter. Without WiFi, Bluetooth is how a remote
+    // or Home Assistant sets it up.
+    #[cfg(feature = "websocket")]
+    let wifi_configured = telemetry
+        .as_ref()
+        .is_some_and(|t| matches!(t.mode, ble_remote::provisioning::WifiMode::Home { .. }));
+    #[cfg(not(feature = "websocket"))]
+    let wifi_configured = false;
+
     #[cfg(feature = "websocket")]
     match telemetry {
         Some(telemetry) => crate::network::start(
@@ -95,7 +108,36 @@ pub fn start(
         log::warn!("DEBUG: Bluetooth not started");
         return;
     }
+    if wifi_configured {
+        info!("WiFi is configured: Bluetooth stays off unless it is unreachable");
+        spawner.must_spawn(bluetooth_when_needed(*spawner, radio, bt, patterns));
+        return;
+    }
+    start_bluetooth(spawner, radio, bt, patterns);
+}
 
+/// Set by the network when the home WiFi is unreachable: Bluetooth is started
+/// (once; it then stays on until the next restart).
+pub static BLUETOOTH_NEEDED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+#[embassy_executor::task]
+async fn bluetooth_when_needed(
+    spawner: Spawner,
+    radio: &'static esp_radio::Controller<'static>,
+    bt: BT<'static>,
+    patterns: &'static PatternSender,
+) {
+    BLUETOOTH_NEEDED.wait().await;
+    info!("Starting Bluetooth: the home WiFi is unreachable");
+    start_bluetooth(&spawner, radio, bt, patterns);
+}
+
+fn start_bluetooth(
+    spawner: &Spawner,
+    radio: &'static esp_radio::Controller<'static>,
+    bt: BT<'static>,
+    patterns: &'static PatternSender,
+) {
     let connector =
         BleConnector::new(radio, bt, Default::default()).expect("Could not create BleConnector");
 
@@ -104,6 +146,17 @@ pub fn start(
     // Remotes can change the WiFi settings over an encrypted link
     #[cfg(feature = "websocket")]
     ble_remote::start_with_provisioning(spawner, connector, patterns, &mut RadioRng(Rng::new()));
+
+    // WiFi and Bluetooth share the radio. Prefer WiFi: the websocket
+    // controller's heartbeat must get through, remotes only set things up
+    // over Bluetooth. (`coex_preference_set` is in Espressif's coexistence
+    // library; 0 = ESP_COEX_PREFER_WIFI.)
+    unsafe extern "C" {
+        fn coex_preference_set(prefer: u32) -> i32;
+    }
+    // SAFETY: a plain setting of the coexistence library, which is running
+    let result = unsafe { coex_preference_set(0) };
+    log::info!("Radio coexistence prefers WiFi ({})", result);
 }
 
 /// The hardware RNG. It is a true random number generator while the radio is
@@ -134,3 +187,4 @@ impl rand_core::RngCore for RadioRng {
 
 #[cfg(feature = "websocket")]
 impl rand_core::CryptoRng for RadioRng {}
+

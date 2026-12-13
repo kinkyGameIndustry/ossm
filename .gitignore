@@ -12,3 +12,4 @@ target/
 .pnpm-store
 
 .DS_Store
+__pycache__/

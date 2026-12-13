@@ -208,17 +208,22 @@ pub async fn ble_events_task(
                     warn!("Failed to set 2M PHY, continuing with default: {:?}", err);
                 }
 
+                // Not the fastest interval (7.5 ms): the radio is shared with
+                // WiFi, and at 7.5 ms a BLE connection left WiFi so little air
+                // time that the websocket controller's heartbeat (2 s) missed
+                // and the machine paused. Remotes use BLE for settings, not for
+                // fast motion (the M5 moves over ESP-NOW).
                 let connect_params = ConnectParams {
-                    min_connection_interval: Duration::from_micros(7500),
-                    max_connection_interval: Duration::from_micros(7500),
-                    supervision_timeout: Duration::from_millis(1000),
+                    min_connection_interval: Duration::from_millis(15),
+                    max_connection_interval: Duration::from_millis(30),
+                    supervision_timeout: Duration::from_millis(2000),
                     ..Default::default()
                 };
                 match connection
                     .update_connection_params(stack, &connect_params)
                     .await
                 {
-                    Ok(()) => info!("Connection interval set to 7.5ms"),
+                    Ok(()) => info!("Connection interval set to 15-30 ms"),
                     Err(err) => warn!(
                         "Failed to update connection params, continuing with defaults: {:?}",
                         err
