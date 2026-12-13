@@ -132,6 +132,13 @@ async fn bluetooth_when_needed(
     start_bluetooth(&spawner, radio, bt, patterns);
 }
 
+static BLUETOOTH_ON: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Whether Bluetooth runs (it takes much of the heap next to WiFi).
+pub fn bluetooth_on() -> bool {
+    BLUETOOTH_ON.load(core::sync::atomic::Ordering::Acquire)
+}
+
 fn start_bluetooth(
     spawner: &Spawner,
     radio: &'static esp_radio::Controller<'static>,
@@ -140,12 +147,14 @@ fn start_bluetooth(
 ) {
     let connector =
         BleConnector::new(radio, bt, Default::default()).expect("Could not create BleConnector");
+    BLUETOOTH_ON.store(true, core::sync::atomic::Ordering::Release);
 
+    let mac = esp_hal::efuse::Efuse::mac_address();
     #[cfg(not(feature = "websocket"))]
-    ble_remote::start(spawner, connector, patterns);
+    ble_remote::start(spawner, connector, patterns, mac);
     // Remotes can change the WiFi settings over an encrypted link
     #[cfg(feature = "websocket")]
-    ble_remote::start_with_provisioning(spawner, connector, patterns, &mut RadioRng(Rng::new()));
+    ble_remote::start_with_provisioning(spawner, connector, patterns, mac, &mut RadioRng(Rng::new()));
 
     // WiFi and Bluetooth share the radio. Prefer WiFi: the websocket
     // controller's heartbeat must get through, remotes only set things up

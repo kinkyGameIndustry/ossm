@@ -13,5 +13,5 @@ pub fn start(spawner: &Spawner, bt: BT<'static>, patterns: &'static PatternSende
 
     let connector = BleConnector::new(radio, bt, Default::default())
         .expect("Could not create BleConnector");
-    ble_remote::start(spawner, connector, patterns);
+    ble_remote::start(spawner, connector, patterns, esp_hal::efuse::Efuse::mac_address());
 }
