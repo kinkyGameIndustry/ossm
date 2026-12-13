@@ -1,0 +1,56 @@
+# The virtual test environment in Docker: three containers, like three devices.
+#
+#   docker compose -f sim/docker-compose.yml up --build
+#   then open http://localhost:8091/
+#
+# The firmware core is built from the firmware repository during the image
+# build (sim/Dockerfile, stage "wasm"). Ports are only published on localhost.
+
+x-app: &app
+  build:
+    context: ..
+    dockerfile: sim/Dockerfile
+    target: app
+    args:
+      FIRMWARE_REPO: https://github.com/kinkyGameIndustry/ossm.git
+      FIRMWARE_REF: feat/websocket-telemetry
+  image: ossm-tip-control-sim
+  init: true
+
+services:
+  virtual-ossm:
+    <<: *app
+    command: ["node", "sim/virtual-ossm/server.js"]
+    environment:
+      HOST: 0.0.0.0
+      PORT: "8090"
+      OSSM_KEY: c2ltdWxhdGVkLW9zc20tYWNjZXNzLWtleS0zMmJ5dGU
+      OSSM_FIRST_CODE: "123456"
+    ports: ["127.0.0.1:8090:8090"]
+
+  fake-cam:
+    <<: *app
+    command: ["node", "sim/fake-cam/server.js"]
+    environment:
+      HOST: 0.0.0.0
+      PORT: "8091"
+      BROADCASTER: sim_performer
+      EVENTS_TOKEN: simtoken
+      APP_URL: http://tip-control:4848
+      APP_TOKEN: sim
+      PUBLIC_APP_URL: http://localhost:4848
+      PUBLIC_OSSM_URL: http://localhost:8090
+    ports: ["127.0.0.1:8091:8091"]
+
+  tip-control:
+    <<: *app
+    command: ["sh", "-c", "node sim/make-config.js /tmp/config.json && node src/main.js /tmp/config.json"]
+    environment:
+      APP_HOST: 0.0.0.0
+      APP_PORT: "4848"
+      OSSM_WS_URL: ws://virtual-ossm:8090/ws
+      CAM_URL: http://fake-cam:8091
+      REMOTE_PORT: "4849"
+      REMOTE_PUBLIC_URL: http://localhost:4849
+    ports: ["127.0.0.1:4848:4848", "127.0.0.1:4849:4849"]
+    depends_on: [virtual-ossm, fake-cam]

@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<title>Nep-camsite</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #fff7ed; --card: #ffffff; --text: #1c1917; --muted: #78716c; --line: #fed7aa; --accent: #ea580c;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #1a1310; --card: #241a15; --text: #fafaf9; --muted: #a8a29e; --line: #3b2a20; --accent: #fb923c; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { padding: 14px; display: grid; gap: 12px; max-width: 900px; margin: 0 auto; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+  h1 { font-size: 18px; margin: 0; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 8px; }
+  .muted { color: var(--muted); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+  button, select, input { font: inherit; padding: 7px 11px; border-radius: 9px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+  button { cursor: pointer; }
+  button.tip { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 700; }
+  input { width: 7em; }
+  #log { max-height: 200px; overflow: auto; font: 12px/1.4 ui-monospace, monospace; list-style: none; padding: 0; margin: 0; }
+  label { display: inline-flex; align-items: center; gap: 6px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="card" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+    <h1>Nep-camsite: kijkers</h1>
+    <span id="status" class="muted">…</span>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h2>Tippen</h2>
+      <div class="buttons" style="margin-bottom:8px">
+        <select id="site">
+          <option value="chaturbate">Chaturbate (Events API)</option>
+          <option value="stripchat">Stripchat (via extensie-route)</option>
+        </select>
+        <select id="user"></select>
+        <label><input id="anon" type="checkbox" style="width:auto"> anoniem</label>
+      </div>
+      <div class="buttons" id="amounts"></div>
+      <form id="custom" class="buttons" style="margin-top:8px">
+        <input id="amount" type="number" min="1" placeholder="Tokens">
+        <button class="tip">Tip</button>
+      </form>
+    </div>
+
+    <div class="card">
+      <h2>Drukte simuleren</h2>
+      <div class="buttons">
+        <button id="burst">Burst: 10 tips</button>
+        <button id="bot">Tipbot aan</button>
+        <label>tips/min <input id="rate" type="number" min="1" max="600" value="12"></label>
+      </div>
+      <h2 style="margin-top:12px">Storing</h2>
+      <div class="buttons"><button id="down">Events API uit</button></div>
+    </div>
+  </div>
+
+  <div class="card"><h2>Log</h2><ul id="log"></ul></div>
+</main>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const post = async (action, body) => {
+    const r = await fetch(`/sim/${action}`, { method: 'POST', body: body ? JSON.stringify(body) : undefined });
+    if (!r.ok) addLog(`fout: ${(await r.json().catch(() => ({}))).error ?? r.status}`);
+  };
+  let status = null;
+
+  fetch('/config.json').then((r) => r.json()).then((c) => {
+    $('user').innerHTML = c.viewers.map((v) => `<option>${v}</option>`).join('');
+  });
+  $('amounts').innerHTML = [1, 10, 25, 50, 100, 200, 500].map((a) => `<button class="tip" data-a="${a}">${a}</button>`).join('');
+  const tip = (tokens) => post('tip', { site: $('site').value, user: $('user').value, anonymous: $('anon').checked, tokens });
+  for (const b of $('amounts').querySelectorAll('button')) b.onclick = () => tip(Number(b.dataset.a));
+  $('custom').onsubmit = (e) => { e.preventDefault(); tip(Number($('amount').value)); };
+  $('burst').onclick = () => post('burst', { count: 10 });
+  $('bot').onclick = () => post('bot', { running: !status?.bot.running, perMinute: Number($('rate').value) });
+  $('down').onclick = () => post('site-down', { down: !status?.siteDown });
+
+  function addLog(message, at = Date.now()) {
+    const li = document.createElement('li');
+    li.textContent = `${new Date(at).toLocaleTimeString()} ${message}`;
+    $('log').prepend(li);
+    while ($('log').children.length > 150) $('log').lastChild.remove();
+  }
+
+  const events = new EventSource('/sim/events');
+  events.addEventListener('status', (e) => {
+    status = JSON.parse(e.data);
+    $('bot').textContent = status.bot.running ? `Tipbot uit (${status.bot.perMinute}/min)` : 'Tipbot aan';
+    $('down').textContent = status.siteDown ? 'Events API weer aan' : 'Events API uit';
+    $('status').textContent = `${status.events} tips · app ${status.polling ? 'luistert' : 'luistert niet'}${status.siteDown ? ' · API uit' : ''}`;
+  });
+  events.addEventListener('log', (e) => { const l = JSON.parse(e.data); addLog(l.message, l.at); });
+</script>
+</body>
+</html>

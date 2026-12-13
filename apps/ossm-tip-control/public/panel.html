@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<title>OSSM Tip Control</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f5fa; --card: #ffffff; --text: #1d1a29; --muted: #6b6680; --line: #e3e0ee;
+    --ok: #059669; --warn: #d97706; --bad: #dc2626; --accent: #7c3aed;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #121019; --card: #1c1927; --text: #f2f0fa; --muted: #a29cbc; --line: #2c2840; --ok: #34d399; --warn: #fbbf24; --bad: #f87171; --accent: #a78bfa; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 880px; margin: 0 auto; padding: 16px; display: grid; gap: 14px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; }
+  h1 { font-size: 20px; margin: 0; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 8px; }
+  .muted { color: var(--muted); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+  #controls { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
+  #controls button { font: 700 22px/1 inherit; padding: 26px 8px; border-radius: 14px; border: 0; color: #fff; cursor: pointer; }
+  #btn-pause { background: #d97706; }
+  #btn-stop { background: #dc2626; }
+  #btn-resume { background: #059669; }
+  #controls button:disabled { opacity: .45; cursor: not-allowed; }
+  #hold { border-left: 6px solid var(--warn); }
+  #hold.none { border-left-color: var(--ok); }
+  #start-dialog { width: min(440px, calc(100vw - 32px)); color: var(--text); }
+  #start-dialog::backdrop { background: #0008; }
+  #start-dialog .small-buttons { justify-content: flex-end; }
+  #start-dialog button[value=confirm] { background: var(--ok); border-color: var(--ok); color: var(--card); }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; }
+  dt { color: var(--muted); }
+  dd { margin: 0; }
+  .small-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+  .small-buttons button, form button { font: inherit; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--text); cursor: pointer; }
+  input { font: inherit; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--text); width: 9em; }
+  ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 4px; }
+  #log { max-height: 220px; overflow: auto; font: 13px/1.4 ui-monospace, monospace; }
+  .lvl-error { color: var(--bad); } .lvl-warn { color: var(--warn); }
+  .bar { height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; margin-top: 6px; }
+  .bar > div { height: 100%; background: var(--accent); width: 0; }
+  #control-list li { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
+  #control-list li:first-child { border-top: 0; }
+  #control-list .who { flex: 1; min-width: 12em; }
+  #control-list button { font: inherit; padding: 6px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--text); cursor: pointer; }
+  #control-list button.go { border-color: var(--ok); color: var(--ok); }
+  #control-list button.no { border-color: var(--bad); color: var(--bad); }
+  #control-list code { font: 12px ui-monospace, monospace; word-break: break-all; background: var(--bg); padding: 4px 6px; border-radius: 6px; flex-basis: 100%; }
+</style>
+<link rel="stylesheet" href="studio.css">
+<script type="module" src="studio.js"></script>
+</head>
+<body>
+<main>
+  <header>
+    <h1>OSSM Tip Control</h1>
+    <span style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
+      <span id="conn" class="muted">Verbinden…</span>
+      <a id="settings-link" href="settings.html" style="color:var(--accent)">Instellingen</a>
+    </span>
+  </header>
+
+  <div id="hold" class="card">
+    <strong id="hold-text">…</strong>
+    <div id="hold-help" class="muted"></div>
+  </div>
+
+  <div id="controls">
+    <button id="btn-pause">PAUZE</button>
+    <button id="btn-stop">STOP</button>
+    <button id="btn-resume">START</button>
+  </div>
+
+  <section class="card" id="sharing">
+    <div class="heading">
+      <div><h2>Kijkerslinks</h2><p id="share-state" role="status">Status ophalen…</p></div>
+      <div class="small-buttons"><button id="share-toggle" disabled>Testtunnel starten</button></div>
+    </div>
+    <details><summary>Hoe deel ik een privélink zonder routerinstellingen?</summary>
+      <p>Installeer eenmalig <a href="https://developers.cloudflare.com/tunnel/downloads/" target="_blank" rel="noreferrer">cloudflared</a>. Op een Mac met Homebrew gebruik je <code>brew install cloudflared</code>.</p>
+      <p>Start de gratis testtunnel en wacht op het tijdelijke adres. Alleen de kijkersserver wordt openbaar. Cloudflare verwerkt de verbinding. Er is geen garantie op beschikbaarheid.</p>
+      <p>Gebruik een actie van het type “Controle door tipper”. In het standaardmenu geeft 300 tokens drie minuten bediening. Keur de tip hier goed en stuur de gekopieerde link privé naar de kijker. Het eerste apparaat dat de link opent krijgt toegang.</p>
+    </details>
+    <div id="controls-card" hidden>
+      <p>Deel elke link privé. Open hem zelf alleen voor een test.</p>
+      <ul id="control-list"></ul>
+    </div>
+  </section>
+  <script type="module" src="sharing.js"></script>
+
+  <div class="grid">
+    <div class="card">
+      <h2>Machine</h2>
+      <dl>
+        <dt>Verbinding</dt><dd id="m-conn">–</dd>
+        <dt>Bediening</dt><dd id="m-control">–</dd>
+        <dt>Modus</dt><dd id="m-engine">–</dd>
+        <dt>Patroon</dt><dd id="m-pattern">–</dd>
+        <dt>Kalibratie</dt><dd id="m-homing">–</dd>
+        <dt>Snelheid / diepte / slag</dt><dd id="m-values">–</dd>
+      </dl>
+      <form id="code-form" style="margin-top:10px;display:flex;gap:8px">
+        <input id="code" inputmode="numeric" maxlength="6" placeholder="Controlecode" autocomplete="off">
+        <button>Instellen</button>
+      </form>
+      <div class="muted" style="font-size:13px;margin-top:4px">De code is nieuw bij elke start van de machine (QR-code op de M5-remote).</div>
+    </div>
+
+    <div class="card">
+      <h2>Nu actief</h2>
+      <div id="current" class="muted">Geen actieve tip</div>
+      <div class="bar"><div id="current-bar"></div></div>
+      <h2 style="margin-top:14px">Wachtrij</h2>
+      <ul id="queue"><li class="muted">Leeg</li></ul>
+      <div class="small-buttons" style="margin-top:10px">
+        <button id="btn-skip">Huidige overslaan</button>
+        <button id="btn-clear">Wachtrij leegmaken</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Tipdoel</h2>
+      <div id="goal" class="muted">Geen doel ingesteld</div>
+      <div class="bar"><div id="goal-bar"></div></div>
+      <div class="small-buttons" style="margin-top:10px"><button id="btn-reset-goals">Doelen resetten</button></div>
+      <h2 style="margin-top:14px">Laatste tips</h2>
+      <ul id="tips"><li class="muted">Nog geen tips</li></ul>
+    </div>
+
+    <div class="card">
+      <h2>Testtip</h2>
+      <p class="note">Kies een actie of vul een bedrag in. Een testtip kost geen tokens en kan de machine bewegen.</p>
+      <div id="test-tips" class="small-buttons"></div>
+      <form id="tip-form" style="margin-top:10px;display:flex;gap:8px">
+        <input id="tip-amount" type="number" min="1" placeholder="Tokens">
+        <button>Testtip sturen</button>
+      </form>
+    </div>
+  </div>
+
+  <section class="card">
+    <h2>OBS-overlay</h2>
+    <div id="obs-source"></div>
+  </section>
+  <div class="card">
+    <h2>Activiteitenlogboek</h2>
+    <ul id="log"></ul>
+  </div>
+</main>
+<dialog id="start-dialog" class="card" aria-labelledby="start-dialog-title" aria-describedby="start-dialog-message">
+  <form method="dialog">
+    <h2 id="start-dialog-title">OSSM starten</h2>
+    <p id="start-dialog-message"></p>
+    <div class="small-buttons">
+      <button value="cancel" autofocus>Annuleren</button>
+      <button value="confirm" id="start-dialog-confirm">Homen</button>
+    </div>
+  </form>
+</dialog>
+<script type="module">
+  import { connect, post, token, escapeHtml } from './client.js';
+
+  const $ = (id) => document.getElementById(id);
+  $('settings-link').href = `settings.html#token=${encodeURIComponent(token)}`;
+  if (!token) $('conn').textContent = 'Token ontbreekt: open de link die de app toont';
+
+  const HELP = {
+    'not-started': 'Controleer de machine en druk op START. Tips worden tot dan bewaard.',
+    paused: 'Tips worden bewaard en timers staan stil. Druk op START om verder te gaan.',
+    stopped: 'De motor is uit. START kalibreert opnieuw en begint rustig.',
+    'link-lost': 'De machine is zelf gestopt. Na herstel van de verbinding: START.',
+    'no-control': 'Stel de controlecode in (nieuw bij elke start van de machine).',
+    'paused-on-machine': 'Gepauzeerd via de remote. Druk hier op START om verder te gaan (of hervat op de remote als dat in de instellingen aan staat).',
+    'stopped-on-machine': 'Gestopt via de remote. Druk hier op START om verder te gaan.',
+    fault: 'De machine meldt een storing en moet herstart worden.',
+    'homing-failed': 'Controleer de OSSM en bevestig opnieuw via START.',
+    'depth-preview': 'Na de dieptetest kun je de tipbesturing hier hervatten.',
+  };
+
+  let last = null;
+  const startDialog = $('start-dialog');
+  let confirmedAction;
+  const action = (name, body) => post(name, body).catch((e) => addLog('error', e.message));
+  const needsHoming = (s) => s && (s.machine.homing !== 'homed' || s.machine.motor === 'disabled' || s.machine.engine === 'idle');
+
+  $('btn-pause').onclick = () => action('pause');
+  $('btn-stop').onclick = () => action('stop');
+  $('btn-resume').onclick = () => {
+    const home = needsHoming(last);
+    confirmedAction = home ? 'start' : 'resume';
+    $('start-dialog-title').textContent = home ? 'OSSM homen' : 'OSSM hervatten';
+    $('start-dialog-message').textContent = home
+      ? 'De OSSM gaat homen en beweegt daarbij. Daarna kan de wachtrij starten. Doorgaan?'
+      : 'Machine hervatten? Tips kunnen de machine daarna bewegen.';
+    $('start-dialog-confirm').textContent = home ? 'Homen' : 'Hervatten';
+    startDialog.returnValue = '';
+    startDialog.showModal();
+  };
+  startDialog.onclose = () => {
+    if (startDialog.returnValue !== 'confirm' || !last?.hold || !last.machine.inControl) return;
+    if (confirmedAction === 'resume' && needsHoming(last)) {
+      addLog('warn', 'De OSSM moet eerst homen. Druk opnieuw op START.');
+      return;
+    }
+    action(confirmedAction);
+  };
+  $('btn-skip').onclick = () => action('skip');
+  $('btn-clear').onclick = () => confirm('Wachtrij leegmaken?') && action('clear-queue');
+  $('btn-reset-goals').onclick = () => confirm('Goals op 0 zetten?') && action('reset-goals');
+  $('code-form').onsubmit = (e) => { e.preventDefault(); action('code', { code: $('code').value.trim() }); };
+  $('tip-form').onsubmit = (e) => { e.preventDefault(); action('tip', { tokens: Number($('tip-amount').value), user: 'test' }); };
+  // Space = pause, Escape = stop
+  addEventListener('keydown', (e) => {
+    if (e.target.tagName === 'INPUT') return;
+    if (e.code === 'Space' && !startDialog.open) { e.preventDefault(); action('pause'); }
+    if (e.code === 'Escape') action('stop');
+  });
+
+  const pct = (v) => (v === null || v === undefined ? '–' : `${Math.round(v * 100)}%`);
+
+  function render(s) {
+    last = s;
+    const m = s.machine;
+    $('conn').textContent = m.connected ? (m.inControl ? 'Bediening verbonden' : 'Verbonden, alleen kijken') : 'Machine offline';
+    $('hold').classList.toggle('none', !s.hold);
+    $('hold-text').textContent = s.startupHoming ? 'OSSM is aan het homen'
+      : s.hold ? `${s.hold.text}` : 'Actief: tips besturen de machine';
+    $('hold-help').textContent = s.startupHoming ? 'De wachtrij wacht tot de OSSM klaar is.'
+      : s.hold ? (HELP[s.hold.reason] ?? '') : 'PAUZE (spatie) of STOP (Esc) werkt altijd.';
+    $('btn-resume').disabled = !s.hold || !m.inControl || Boolean(s.depthPreview) || s.startupHoming;
+    $('btn-resume').textContent = s.startupHoming ? 'Homen…' : needsHoming(s) ? 'START' : 'HERVAT';
+
+    $('m-conn').textContent = m.connected ? 'verbonden' : 'offline';
+    $('m-control').textContent = m.inControl ? 'ja' : (m.authError ? `nee (${m.authError})` : 'nee');
+    $('m-engine').textContent = ({ idle: 'in rust', playing: 'actief', ready: 'klaar', paused: 'gepauzeerd', homing: 'kalibreren', manual: 'muisbediening' })[m.engine] ?? m.engine ?? '–';
+    $('m-pattern').textContent = m.pattern ?? '–';
+    $('m-homing').textContent = m.fault ? `storing: ${m.fault}` : (({ not_homed: 'nog nodig', homed: 'klaar', homing: 'bezig', failed: 'mislukt' })[m.homing] ?? m.homing ?? '–');
+    $('m-values').textContent = `${pct(m.speed)} / ${pct(m.depth)} / ${pct(m.stroke)}`;
+
+    $('current').textContent = s.current ? `${s.current.name} – ${s.current.remaining}s (${s.current.user}, ${s.current.site})` : 'Geen actieve tip';
+    $('current-bar').style.width = s.current ? `${100 * (1 - s.current.remaining / Math.max(1, s.current.total))}%` : '0';
+    renderControls(s.controls ?? []);
+    $('queue').innerHTML = s.queue.length
+      ? s.queue.map((q) => `<li>${q.control ? '🎮 ' : ''}${escapeHtml(q.name)} <span class="muted">${q.seconds}s · ${escapeHtml(q.user)} · ${escapeHtml(q.site)}</span></li>`).join('')
+      : '<li class="muted">Leeg</li>';
+
+    if (s.goal) {
+      $('goal').textContent = s.goal.done ? s.goal.name : `${s.goal.name}: ${Math.floor(s.goal.progress)} / ${s.goal.target}`;
+      $('goal-bar').style.width = `${Math.min(100, 100 * s.goal.progress / s.goal.target)}%`;
+    }
+    $('tips').innerHTML = s.recentTips.length
+      ? s.recentTips.slice(0, 6).map((t) => `<li>${escapeHtml(t.user)} <strong>${t.tokens}</strong> <span class="muted">${escapeHtml(t.site)}${t.item ? ` → ${escapeHtml(t.item)}` : ''}</span></li>`).join('')
+      : '<li class="muted">Nog geen tips</li>';
+
+    const buttons = s.tipMenu.map((i) => `<button data-tokens="${i.min}">${escapeHtml(i.name)} (${i.min})</button>`).join('');
+    if ($('test-tips').dataset.html !== buttons) {
+      $('test-tips').innerHTML = buttons;
+      $('test-tips').dataset.html = buttons;
+      for (const b of $('test-tips').querySelectorAll('button')) {
+        b.onclick = () => action('tip', { tokens: Number(b.dataset.tokens), user: 'test' });
+      }
+    }
+  }
+
+  // ---- Control by tippers ----
+  const CONTROL_STATUS = {
+    pending: 'wacht op jouw goedkeuring',
+    ready: 'link klaar, in de wachtrij',
+    active: 'bedient nu',
+    done: 'afgelopen', refused: 'geweigerd', revoked: 'afgepakt', expired: 'link verlopen', missed: 'was er niet',
+  };
+  function renderControls(list) {
+    $('controls-card').hidden = !list.length;
+    const html = list.map((c) => {
+      const clock = c.remaining !== null ? ` · nog ${Math.floor(c.remaining / 60)}:${String(c.remaining % 60).padStart(2, '0')}` : '';
+      const presence = c.status === 'active' || c.status === 'ready' ? (c.connected ? ' · verbonden' : c.opened ? ' · pagina dicht' : ' · link nog niet geopend') : '';
+      let address;
+      if (c.link) {
+        try { address = new URL(c.link); } catch { /* Show the settings hint below. */ }
+      }
+      const local = ['127.0.0.1', 'localhost', '[::1]'].includes(address?.hostname);
+      const share = !c.opened && address && ['http:', 'https:'].includes(address.protocol)
+        ? `<button data-copy="${escapeHtml(c.link)}">${local ? 'Lokale link kopiëren' : 'Link kopiëren'}</button>
+           <a href="${escapeHtml(c.link)}" target="_blank" rel="noreferrer">Zelf testen</a>`
+        : '';
+      const buttons = c.status === 'pending'
+        ? `<button class="go" data-c="control-approve" data-id="${c.id}">Goedkeuren</button><button class="no" data-c="control-refuse" data-id="${c.id}">Weigeren</button>`
+        : c.status === 'ready' || c.status === 'active'
+          ? `${share}<button class="no" data-c="control-revoke" data-id="${c.id}">${c.status === 'active' ? 'Afpakken' : 'Intrekken'}</button>`
+          : '';
+      const link = c.link && !c.opened ? `<span class="muted">${local ? 'Alleen op deze computer' : escapeHtml(address?.hostname || 'Controleer het adres in Instellingen')}</span>` : '';
+      return `<li><span class="who"><strong>${escapeHtml(c.user)}</strong> · ${escapeHtml(c.name)}${/min/i.test(c.name) ? '' : ` (${Math.round(c.seconds / 60 * 10) / 10} min)`} <span class="muted">· ${CONTROL_STATUS[c.status] ?? c.status}${clock}${presence}</span></span>${buttons}${link}</li>`;
+    }).join('');
+    if ($('control-list').dataset.html !== html) {
+      $('control-list').dataset.html = html;
+      $('control-list').innerHTML = html;
+    }
+  }
+  $('control-list').addEventListener('click', async (e) => {
+    const button = e.target.closest('button');
+    if (!button) return;
+    if (button.dataset.copy) {
+      try {
+        await navigator.clipboard.writeText(button.dataset.copy);
+        button.textContent = 'Gekopieerd ✓';
+      } catch {
+        prompt('Kopieer de link:', button.dataset.copy);
+      }
+      return;
+    }
+    if (button.dataset.c === 'control-revoke' && !confirm('Controle beëindigen?')) return;
+    action(button.dataset.c, { id: button.dataset.id });
+  });
+
+  function addLog(level, message, at = Date.now()) {
+    const li = document.createElement('li');
+    li.className = `lvl-${level}`;
+    li.textContent = `${new Date(at).toLocaleTimeString()} ${message}`;
+    $('log').prepend(li);
+    while ($('log').children.length > 200) $('log').lastChild.remove();
+  }
+
+  connect({
+    snapshot: render,
+    log: (l) => addLog(l.level, l.message, l.at),
+    offline: () => { $('conn').textContent = 'Tip Control app offline'; },
+  });
+</script>
+</body>
+</html>

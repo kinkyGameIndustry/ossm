@@ -1,0 +1,20 @@
+{
+  "name": "ossm-tip-control",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Cam site tips -> OSSM (ossm-rs WebSocket control), with an OBS overlay and a performer panel",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node src/main.js",
+    "test": "node --test test/*.test.js",
+    "sim": "node sim/start.js",
+    "sim:build": "docker build -f sim/Dockerfile --target pkg --output type=local,dest=sim/virtual-ossm/pkg .",
+    "sim:docker": "docker compose -f sim/docker-compose.yml up --build",
+    "sim:test": "node --test sim/test/*.test.js",
+    "sim:build:local": "docker build -f sim/Dockerfile --target pkg --build-context firmware=firmware/ossm --output type=local,dest=sim/virtual-ossm/pkg .",
+    "sim:build:nextgen": "docker build -f sim/Dockerfile --target pkg --build-context firmware=../ossm-nextgen/ossm-new --output type=local,dest=sim/virtual-ossm/pkg ."
+  }
+}
