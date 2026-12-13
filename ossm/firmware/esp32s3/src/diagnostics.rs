@@ -47,6 +47,96 @@ static mut PANIC_TEXT_USED: u32 = 0;
 #[esp_hal::ram(unstable(rtc_fast, persistent))]
 static mut PANIC_BACKTRACE: [u32; PANIC_FRAMES] = [0; PANIC_FRAMES];
 
+/// The last log lines of the current run, kept over a restart (not over a
+/// power-on): after a hang the watchdog restarts the chip, and the next start
+/// shows what the hung one logged (see [`keep_previous_log`]).
+const BOOT_LOG_LEN: usize = 2048;
+#[esp_hal::ram(unstable(rtc_fast, persistent))]
+static mut BOOT_LOG: [u8; BOOT_LOG_LEN] = [0; BOOT_LOG_LEN];
+/// Bytes written so far (the ring wraps)
+#[esp_hal::ram(unstable(rtc_fast, persistent))]
+static mut BOOT_LOG_WRITTEN: u32 = 0;
+static PREVIOUS_LOG: static_cell::StaticCell<[u8; BOOT_LOG_LEN + 64]> = static_cell::StaticCell::new();
+
+/// The last start-up step each core reached (`[core 0, core 1]`), kept over a
+/// restart like the log; plain stores, safe anywhere (no log, no LED).
+#[esp_hal::ram(unstable(rtc_fast, persistent))]
+static mut BOOT_MARKS: [u32; 2] = [0; 2];
+
+/// Records that `core` reached start-up step `step`.
+pub fn mark(core: usize, step: u32) {
+    // SAFETY: a plain u32 store per core
+    unsafe { addr_of_mut!(BOOT_MARKS[core]).write_volatile(step) };
+}
+
+/// Appends a log line to the kept log. Both cores log. The access key and the
+/// control code stay out: the kept log is sent to every viewer.
+pub fn log_line(line: &str) {
+    if line.contains("access key") || line.contains("Control code") {
+        return;
+    }
+    critical_section::with(|_| {
+        // SAFETY: only accessed in this critical section and in
+        // `keep_previous_log`, which runs before logging starts
+        unsafe {
+            let mut written = addr_of_mut!(BOOT_LOG_WRITTEN).read_volatile();
+            let log = &mut *addr_of_mut!(BOOT_LOG);
+            for &byte in line.as_bytes().iter().chain(b"\n") {
+                log[written as usize % BOOT_LOG_LEN] = byte;
+                written = written.wrapping_add(1);
+            }
+            addr_of_mut!(BOOT_LOG_WRITTEN).write_volatile(written);
+        }
+    });
+}
+
+/// Takes the kept log of the previous run (empty after a power-on, when RTC
+/// memory holds noise) and starts a new one. Call before logging starts.
+pub fn keep_previous_log() -> &'static str {
+    let after_power_on = matches!(
+        esp_hal::system::reset_reason(),
+        Some(SocResetReason::ChipPowerOn) | None
+    );
+    let buffer = PREVIOUS_LOG.init([0; BOOT_LOG_LEN + 64]);
+    let valid = !after_power_on && read(MAGIC_IDX) == MAGIC;
+    // SAFETY: logging has not started, nothing else touches the kept log yet
+    let length = unsafe {
+        let marks = [addr_of!(BOOT_MARKS[0]).read_volatile(), addr_of!(BOOT_MARKS[1]).read_volatile()];
+        addr_of_mut!(BOOT_MARKS).write_volatile([0; 2]);
+        let mut used = 0;
+        if valid {
+            let mut head: heapless::String<64> = heapless::String::new();
+            let _ = write!(head, "[start-up steps reached: core 0 {}, core 1 {}]\n", marks[0], marks[1]);
+            buffer[..head.len()].copy_from_slice(head.as_bytes());
+            used = head.len();
+        }
+        let written = addr_of_mut!(BOOT_LOG_WRITTEN).read_volatile() as usize;
+        let log = &*addr_of!(BOOT_LOG);
+        let length = if valid { written.min(BOOT_LOG_LEN) } else { 0 };
+        let start = written.wrapping_sub(length);
+        for i in 0..length {
+            buffer[used + i] = log[(start + i) % BOOT_LOG_LEN];
+        }
+        addr_of_mut!(BOOT_LOG_WRITTEN).write_volatile(0);
+        used + length
+    };
+    // The ring starts mid-line, maybe mid-character: blank a cut-off
+    // character after the steps line, then keep what is valid text
+    if let Some(newline) = buffer[..length].iter().position(|&c| c == b'\n') {
+        let mut i = newline + 1;
+        while i < length && buffer[i] & 0xC0 == 0x80 {
+            buffer[i] = b' ';
+            i += 1;
+        }
+    }
+    let buffer: &'static [u8] = buffer;
+    let text = &buffer[..length];
+    match core::str::from_utf8(text) {
+        Ok(text) => text,
+        Err(error) => core::str::from_utf8(&text[..error.valid_up_to()]).unwrap_or(""),
+    }
+}
+
 fn read(idx: usize) -> u32 {
     // SAFETY: plain u32 accesses; only core 0 and the panic handler write
     unsafe { addr_of_mut!(RECORD[idx]).read_volatile() }
@@ -175,6 +265,18 @@ pub async fn health_task(lpwr: LPWR<'static>) {
             }
         }
 
+        #[cfg(feature = "websocket")]
+        web_telemetry::diagnostics::set_core1(
+            (crate::CORE_1_STAGE.load(Ordering::Relaxed) as u32) << 28
+                | ((crate::MOTION_STAGE.load(Ordering::Relaxed) as u32) & 0xF) << 24
+                | (ticks & 0x00FF_FFFF),
+        );
+        let (main_unused, main_size) = crate::main_stack_unused();
+        #[cfg(feature = "websocket")]
+        web_telemetry::diagnostics::set_main_stack(main_unused as u32, main_size as u32);
+        if checks % LOG_EVERY_CHECKS == 0 {
+            info!("Main stack: {} of {} bytes never used", main_unused, main_size);
+        }
         let stack = crate::core_1_stack_unused();
         #[cfg(feature = "websocket")]
         if let Some((unused, size)) = stack {
@@ -213,6 +315,53 @@ impl core::fmt::Write for PanicText {
 
 static PANICKING: AtomicBool = AtomicBool::new(false);
 
+/// Which peripheral interrupts are pending, and to which CPU interrupt
+/// each core routes them (`source>core0/core1`), to tell what an "Unhandled
+/// interrupt" was. Registers: ESP32-S3 TRM, interrupt matrix (core 0 at
+/// 0x600C2000, core 1 at 0x600C2800: 99 map registers, then 4 status words).
+fn interrupt_report(out: &mut impl core::fmt::Write) {
+    const CORE0: usize = 0x600C_2000;
+    const CORE1: usize = 0x600C_2800;
+    // SAFETY: plain reads of interrupt matrix registers
+    let read = |address: usize| unsafe { (address as *const u32).read_volatile() };
+    let _ = write!(out, " [irq");
+    for (name, base) in [("c0", CORE0), ("c1", CORE1)] {
+        for source in 0..99usize {
+            let status = read(base + 99 * 4 + 4 * (source / 32));
+            if status & (1 << (source % 32)) != 0 {
+                let _ = write!(out, " {}:{}>{}/{}", name, source, read(CORE0 + 4 * source), read(CORE1 + 4 * source));
+            }
+        }
+    }
+    // Every source core 1 routes to a level-2 CPU interrupt (19-21), with
+    // its handler as the vector table holds it now
+    unsafe extern "C" {
+        static __INTERRUPTS: [usize; 99];
+    }
+    let _ = write!(out, " st1={:x}.{:x}.{:x}.{:x}",
+        read(CORE1 + 99 * 4), read(CORE1 + 100 * 4), read(CORE1 + 101 * 4), read(CORE1 + 102 * 4));
+    let _ = write!(out, " L2c1:");
+    for source in 0..99usize {
+        let cpu = read(CORE1 + 4 * source);
+        if (19..=21).contains(&cpu) {
+            // SAFETY: a plain read of the vector table, which esp-hal writes at runtime
+            let handler = unsafe { core::ptr::addr_of!(__INTERRUPTS[source]).read_volatile() };
+            let _ = write!(out, " {}>{} h={:x}", source, cpu, handler);
+        }
+    }
+    let _ = write!(out, "]");
+}
+
+/// Writes to the USB serial port
+struct Serial;
+
+impl core::fmt::Write for Serial {
+    fn write_str(&mut self, part: &str) -> core::fmt::Result {
+        esp_println::print!("{}", part);
+        Ok(())
+    }
+}
+
 /// Shows the panic on the LED, logs it, keeps it for the next start, and
 /// restarts, so the machine comes back on the network.
 #[panic_handler]
@@ -230,23 +379,28 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
         unsafe { custom_pre_backtrace() }
     }
 
-    esp_println::println!("\n====================== PANIC ======================\n{}\n\nBacktrace:", info);
+    // First kept for the next start (RTC memory): printing below takes the
+    // serial port's lock, which the other core may hold
     let backtrace = esp_backtrace::Backtrace::capture();
     let mut frames = [0u32; PANIC_FRAMES];
     for (frame, pc) in backtrace.frames().iter().zip(frames.iter_mut()) {
         *pc = frame.program_counter() as u32;
     }
-    for frame in backtrace.frames() {
-        esp_println::println!("0x{:x}", frame.program_counter());
-    }
-
     // SAFETY: the first panic handler owns the panic record (`PANICKING`)
     unsafe {
         addr_of_mut!(PANIC_TEXT_USED).write_volatile(0);
         addr_of_mut!(PANIC_BACKTRACE).write_volatile(frames);
     }
     let _ = write!(PanicText, "{}", info);
+    interrupt_report(&mut PanicText);
     write(PANICKED_IDX, 1);
+
+    esp_println::println!("\n====================== PANIC ======================\n{}", info);
+    interrupt_report(&mut Serial);
+    esp_println::println!("\n\nBacktrace:");
+    for frame in backtrace.frames() {
+        esp_println::println!("0x{:x}", frame.program_counter());
+    }
 
     // Let the message leave the USB serial port
     esp_hal::delay::Delay::new().delay_millis(500);

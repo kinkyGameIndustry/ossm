@@ -129,6 +129,20 @@ pub fn status<const N: usize>(status: &Status, out: &mut heapless::String<N>) {
         out.pop();
         let _ = write!(out, r#","heapFree":{},"heapMin":{}}}"#, free, min);
     }
+    if let Some((unused, size)) = crate::diagnostics::main_stack() {
+        out.pop();
+        let _ = write!(out, r#","mainStackUnused":{},"mainStackSize":{}}}"#, unused, size);
+    }
+    if let Some(packed) = crate::diagnostics::core1() {
+        out.pop();
+        let _ = write!(
+            out,
+            r#","core1":{{"stage":{},"motion":{},"ticks":{}}}}}"#,
+            packed >> 28,
+            (packed >> 24) & 0xF,
+            packed & 0x00FF_FFFF
+        );
+    }
     if let Some((unused, size)) = crate::diagnostics::stack() {
         out.pop();
         let _ = write!(out, r#","stackUnused":{},"stackSize":{}}}"#, unused, size);
@@ -196,4 +210,28 @@ fn push_json_string(out: &mut String, value: &str) {
         }
     }
     out.push('"');
+}
+
+/// Appends `text` as the inside of a JSON string.
+pub fn push_escaped<const N: usize>(out: &mut heapless::String<N>, text: &str) {
+    for c in text.chars() {
+        // Cut off silently when full, like the other messages
+        let _ = match c {
+            '"' => out.push_str("\\\"").is_ok(),
+            '\\' => out.push_str("\\\\").is_ok(),
+            '\n' => out.push_str("\\n").is_ok(),
+            c if (c as u32) < 0x20 => write!(out, "\\u{:04x}", c as u32).is_ok(),
+            c => out.push(c).is_ok(),
+        };
+    }
+}
+
+#[cfg(test)]
+mod escape_tests {
+    #[test]
+    fn escapes_quotes_backslashes_and_control_characters() {
+        let mut out: heapless::String<64> = heapless::String::new();
+        super::push_escaped(&mut out, "a\"b\\c\nd\te");
+        assert_eq!(out.as_str(), r#"a\"b\\c\nd\u0009e"#);
+    }
 }

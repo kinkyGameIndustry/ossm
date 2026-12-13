@@ -68,6 +68,8 @@ const MAX_CONTROL_PAYLOAD: usize = 125;
 const MAX_TEXT_PAYLOAD: usize = 256 + TAG_LENGTH;
 /// Longest message to a client, except `hello`
 const MAX_MESSAGE: usize = 448;
+/// Log text per `bootlog` message (escaping can double it)
+const BOOT_LOG_PART: usize = 180;
 /// A client must finish the handshake within this time
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// A connection must send its request within this time. Browsers open
@@ -373,9 +375,45 @@ async fn run_websocket(
     hello.resize(len + TAG_LENGTH, 0);
     send_sealed(&mut writer, &mut send, &mut hello, len).await?;
 
+    // What the previous run logged last (e.g. one that hung and was restarted
+    // by the watchdog), in parts that fit a message
+    let previous_log = crate::diagnostics::previous_log();
+    if !previous_log.is_empty() {
+        let mut buf = [0u8; MAX_MESSAGE + TAG_LENGTH];
+        let mut message: Message = String::new();
+        let mut rest = previous_log;
+        let mut part = 0u32;
+        while !rest.is_empty() {
+            let mut take = rest.len().min(BOOT_LOG_PART);
+            while !rest.is_char_boundary(take) {
+                take -= 1;
+            }
+            message.clear();
+            let _ = write!(message, r#"{{"type":"bootlog","part":{},"text":""#, part);
+            json::push_escaped(&mut message, &rest[..take]);
+            let _ = message.push_str(r#""}"#);
+            send_text(&mut writer, &mut send, &mut buf, &message).await?;
+            rest = &rest[take..];
+            part += 1;
+        }
+    }
+
     CLIENTS.fetch_add(1, Ordering::Relaxed);
+    // The heartbeat check runs beside reading, not in the writer: a write
+    // stuck on a slow network must not delay pausing a quiet controller
+    let reading = async {
+        match select(
+            read_loop(&mut reader, &mut receive, &pong, session, patterns, &replies),
+            heartbeat_loop(session, patterns, &replies),
+        )
+        .await
+        {
+            Either::First(result) => result,
+            Either::Second(never) => match never {},
+        }
+    };
     let result = select(
-        read_loop(&mut reader, &mut receive, &pong, session, patterns, &replies),
+        reading,
         write_loop(&mut writer, &mut send, &mut samples, motion, patterns, &pong, session, &replies),
     )
     .await;
@@ -570,6 +608,40 @@ async fn read_loop(
     }
 }
 
+/// Like [`reply`], but waits a little for room in the reply queue. Not
+/// longer: meanwhile no command is read, STOP included. A client that gets
+/// no answer asks again.
+async fn reply_surely(replies: &Replies, text: &str) {
+    let mut message = Reply::new();
+    let _ = message.push_str(text);
+    let _ = embassy_time::with_timeout(Duration::from_millis(200), replies.send(message)).await;
+}
+
+/// Pauses the machine when the controlling client goes quiet (it stays homed,
+/// so the client can resume after a hiccup).
+async fn heartbeat_loop(
+    session: &Session,
+    patterns: &PatternSender,
+    replies: &Replies,
+) -> core::convert::Infallible {
+    let mut ticker = Ticker::every(Duration::from_millis(HEARTBEAT_CHECK_INTERVAL_MS));
+    loop {
+        ticker.next().await;
+        if session.controlling.get()
+            && Instant::now() - session.last_message.get() > control::HEARTBEAT_TIMEOUT
+        {
+            warn!("Controlling client {} went quiet, pausing", session.id);
+            patterns.send(PatternEvent::Pause);
+            control::release(session.id);
+            session.controlling.set(false);
+            reply(replies, r#"{"type":"control","state":"lost"}"#);
+        }
+    }
+}
+
+/// How often the heartbeat of the controlling client is checked
+const HEARTBEAT_CHECK_INTERVAL_MS: u64 = 250;
+
 fn reply(replies: &Replies, text: &str) {
     let mut message = Reply::new();
     let _ = message.push_str(text);
@@ -601,7 +673,9 @@ async fn handle_message(
                 if control::take(session.id) {
                     session.controlling.set(true);
                     info!("Client {} controls the machine", session.id);
-                    reply(replies, r#"{"type":"auth","ok":true}"#);
+                    // Waits for room: a dropped "ok" left the client thinking
+                    // it had no control while the machine listed it in control
+                    reply_surely(replies, r#"{"type":"auth","ok":true}"#).await;
                 } else {
                     reply(replies, r#"{"type":"auth","ok":false,"reason":"busy"}"#);
                 }
@@ -617,6 +691,9 @@ async fn handle_message(
                 }
             }
         }
+        // Moves keep coming at up to 20/s from a client that just lost control:
+        // answering each filled the reply queue
+        Command::Move(_) if !session.controlling.get() => {}
         _ if !session.controlling.get() => {
             reply(replies, r#"{"type":"error","message":"not in control"}"#);
         }
@@ -679,35 +756,27 @@ async fn write_loop(
     let mut buf = [0u8; MAX_MESSAGE + TAG_LENGTH];
 
     loop {
+        // `select4` takes the first ready branch, so the order is the priority.
+        // Motion samples come last: at 100 per second they are ready whenever
+        // sending is a little slow (e.g. WiFi sharing the radio with
+        // Bluetooth), and first they starved replies ("ok", "control lost")
+        // and the state and status messages completely.
         match select4(
-            samples.next_message(),
+            replies.receive(),
             state_ticker.next(),
             pong.wait(),
-            replies.receive(),
+            samples.next_message(),
         )
         .await
         {
-            Either4::First(WaitResult::Message(sample)) => {
+            Either4::Fourth(WaitResult::Message(sample)) => {
                 json::motion(&sample, motion.state().torque, &mut message);
                 send_text(writer, send, &mut buf, &message).await?;
             }
-            Either4::First(WaitResult::Lagged(missed)) => {
+            Either4::Fourth(WaitResult::Lagged(missed)) => {
                 debug!("Telemetry client lagging, skipped {} samples", missed);
             }
             Either4::Second(()) => {
-                // A controlling client that goes quiet pauses the machine
-                // (it stays homed, so the client can resume after a hiccup)
-                if session.controlling.get()
-                    && Instant::now() - session.last_message.get() > control::HEARTBEAT_TIMEOUT
-                {
-                    warn!("Controlling client {} went quiet, pausing", session.id);
-                    patterns.send(PatternEvent::Pause);
-                    control::release(session.id);
-                    session.controlling.set(false);
-                    send_text(writer, send, &mut buf, r#"{"type":"control","state":"lost"}"#)
-                        .await?;
-                }
-
                 let current = (patterns.phase(), patterns.state());
                 ticks_since_state = ticks_since_state.saturating_add(1);
                 if last_state != Some(current) || ticks_since_state >= resend_every {
@@ -740,7 +809,7 @@ async fn write_loop(
             Either4::Third(payload) => {
                 send_frame(writer, OPCODE_PONG, &payload).await?;
             }
-            Either4::Fourth(text) => {
+            Either4::First(text) => {
                 send_text(writer, send, &mut buf, &text).await?;
             }
         }

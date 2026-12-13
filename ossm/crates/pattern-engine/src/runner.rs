@@ -8,7 +8,7 @@ use ossm::{MotionCommand, MotionPhase, MotionSender, StateResponse};
 
 use crate::AnyPattern;
 use crate::engine::{EnginePhase, PatternEngine};
-use crate::input::PatternEvent;
+use crate::input::{PatternEvent, PatternState};
 use crate::pattern::{Pattern, PatternCtx};
 
 /// Manual moves use the current speed, but at least this much (a fraction of
@@ -446,12 +446,32 @@ async fn follow_manual_target<const N: usize>(
             },
             Either3::Third(()) => {
                 let now = embassy_time::Instant::now().as_micros() as f64 / 1e6;
-                if let Some((position, arrival_velocity)) = glide.next(pending.take(), now) {
+                // Within the set depth and stroke, as patterns are
+                let state = engine.state.try_get().unwrap_or(PatternState::DEFAULT);
+                let mut pending_target = pending.take().map(|position| within_stroke(&state, position));
+                // A smaller depth or stroke also moves a target already reached
+                if pending_target.is_none() {
+                    if let Some((last, _)) = glide.last {
+                        let clamped = within_stroke(&state, last);
+                        if (clamped - last).abs() > 1e-6 {
+                            pending_target = Some(clamped);
+                        }
+                    }
+                }
+                if let Some((position, arrival_velocity)) = glide.next(pending_target, now) {
                     send_manual_move(engine, motion, position, arrival_velocity);
                 }
             }
         }
     }
+}
+
+/// Keeps a manual target in the range patterns move in: from `depth - stroke`
+/// (shallowest) to `depth` (deepest).
+fn within_stroke(state: &PatternState, position: f64) -> f64 {
+    let depth = state.depth.clamp(0.0, 1.0);
+    let stroke = state.stroke.clamp(0.0, depth);
+    position.clamp(depth - stroke, depth)
 }
 
 fn send_manual_move(engine: &PatternEngine, motion: &MotionSender, position: f64, arrival_velocity: f64) {
@@ -558,7 +578,20 @@ fn set_phase(engine: &PatternEngine, state: RunnerState) {
 
 #[cfg(test)]
 mod glide_tests {
-    use super::Glide;
+    use super::{Glide, within_stroke};
+    use crate::input::PatternState;
+
+    #[test]
+    fn manual_targets_stay_within_depth_and_stroke() {
+        let state = PatternState { depth: 0.7, stroke: 0.3, ..PatternState::DEFAULT };
+        assert_eq!(within_stroke(&state, 0.9), 0.7);
+        assert!((within_stroke(&state, 0.1) - 0.4).abs() < 1e-12);
+        assert_eq!(within_stroke(&state, 0.5), 0.5);
+        // A stroke longer than the depth reaches the shallow end
+        let state = PatternState { depth: 0.3, stroke: 0.8, ..PatternState::DEFAULT };
+        assert_eq!(within_stroke(&state, 0.0), 0.0);
+        assert_eq!(within_stroke(&state, 0.5), 0.3);
+    }
 
     #[test]
     fn steady_hand_passes_through_targets_with_its_velocity() {
