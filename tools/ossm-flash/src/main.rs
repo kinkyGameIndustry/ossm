@@ -216,11 +216,19 @@ fn run_build(spec: &VariantSpec) -> Result<PathBuf> {
     Ok(elf)
 }
 
-fn run_flash_and_monitor(elf: &PathBuf, port: Option<&str>) -> Result<()> {
+fn run_flash_and_monitor(spec: &VariantSpec, elf: &PathBuf, port: Option<&str>) -> Result<()> {
     eprintln!("ossm-flash: flashing {}", elf.display());
 
+    let partitions = workspace_root()?.join(spec.workspace).join("partitions.csv");
     let mut cmd = Command::new("espflash");
     cmd.arg("flash").arg("--monitor");
+    cmd.arg("--partition-table").arg(&partitions);
+    // The ESP32-S3 firmware has two app slots for updates over WiFi. Clearing
+    // otadata makes the bootloader start the slot written now (ota_0), also
+    // after an update had selected the other one.
+    if std::fs::read_to_string(&partitions).is_ok_and(|table| table.contains("otadata")) {
+        cmd.arg("--erase-parts").arg("otadata");
+    }
     if let Some(p) = port {
         cmd.arg("--port").arg(p);
     }
@@ -278,5 +286,5 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    run_flash_and_monitor(&elf, cli.port.as_deref())
+    run_flash_and_monitor(&spec, &elf, cli.port.as_deref())
 }
