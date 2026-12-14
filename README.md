@@ -22,6 +22,10 @@ replace saved Wi-Fi settings and the WebSocket key.
 The [installation guide](https://github.com/kinkyGameIndustry/ossm/blob/feat/websocket-telemetry/docs/web-flashing.md)
 lists the filenames, USB troubleshooting steps and phone setup instructions.
 
+![Espressif Web Flasher with the Connect button in the Program section](docs/images/websocket-telemetry/espressif-web-flasher.png)
+
+*Espressif Web Flasher before connecting. Click **Connect** under **Program** to select the USB serial port.*
+
 ### Wi-Fi and network fallback
 
 Once the OSSM joins your local network, open [ossm.local](http://ossm.local/) from a
@@ -57,6 +61,10 @@ code. **Play**, **Pause** and **Stop** appear once the page shows **In control**
 Pause preserves calibration. Stop disables the motor, so the next start homes
 again. The startup log prints the key and control code. The published firmware
 generates a fresh control code on each boot. Keep both credentials private.
+
+![OSSM Live viewer with the rod, motion charts and Play, Pause and Stop controls](docs/images/websocket-telemetry/7-control.png)
+
+*The OSSM Live viewer after taking control. Play, Pause and Stop appear below the rod.*
 
 ### Live mouse and touch movement
 
