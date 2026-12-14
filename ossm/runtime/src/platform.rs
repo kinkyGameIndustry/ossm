@@ -36,4 +36,10 @@ pub trait Platform {
     /// Start the remotes. Until remotes go through the modes, they drive
     /// the pattern engine directly.
     fn start_remotes(&mut self, patterns: &'static PatternSender, limits: &MotionLimits);
+
+    /// After [`init`](Self::init) failed (the fault is raised): start what
+    /// keeps the machine reachable, so the fault can be read remotely and,
+    /// where supported, other firmware installed. Nothing runs the patterns,
+    /// so commands sent from there have no effect. Does nothing by default.
+    fn start_after_fault(&mut self, _patterns: &'static PatternSender) {}
 }

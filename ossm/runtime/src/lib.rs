@@ -123,6 +123,8 @@ where
             Ok(hardware) => hardware,
             Err(error) => {
                 self.platform.start_indicator(motion_observer, pattern_observer);
+                fault::raise(error);
+                self.platform.start_after_fault(PATTERN_SENDER.init(patterns));
                 fault::halt(error).await
             }
         };
