@@ -453,7 +453,7 @@ can finish moving to and hold. See [manual control](../README.md#move-the-rod-wi
 | `{"type":"pause"}`, `{"type":"resume"}`, `{"type":"stop"}` | |
 | `{"type":"move","position":0.42}` | Move to a position (fraction of the range, 0–1) and hold it: manual control. The position is kept within the set depth and stroke (`depth - stroke` to `depth`), the range patterns move in. Stops a pattern; homes first if needed. Uses the current speed (at least 2% of the max velocity). A new position replaces the target of the move in progress right away, so the machine follows a drag smoothly (at most 10 updates per second are passed on). `play` returns to a pattern, `pause` stops following. The state then shows `"engine":"manual"` |
 | `{"type":"set","speed":0.5,"depth":0.8,"stroke":0.4,"sensation":-0.2}` | Any of these: speed, depth, stroke 0..1, sensation -1..1 (same as in `state`) |
-| `{"type":"update","size":1624608,"sha256":"<64 hex digits>"}` | Announce a firmware update image, see [Firmware Updates](#firmware-updates). Answer: `{"type":"update","ok":true,"token":"<32 hex digits>"}`, or `ok:false` with `reason` `motor_on`, `too_large` or `unavailable` |
+| `{"type":"update","size":1624608,"sha256":"<64 hex digits>"}` | Announce a firmware update image, see [Firmware Updates](#firmware-updates). Answer: `{"type":"update","ok":true,"token":"<32 hex digits>"}`, or `ok:false` with `reason` `motor_on`, `too_large`, `unavailable` or `unconfirmed` |
 | `{"type":"set","acceleration":0.05}` | Acceleration limit of manual control (`move`) as a fraction of `maxAcceleration`, 0.01–1 (default 0.1). STOP still brakes with the full acceleration. Kept until the machine restarts |
 
 Without control, commands are answered with `{"type":"error","message":"not in control"}`, except
@@ -548,7 +548,7 @@ the control code can install firmware. It also refuses:
 | `checksum` | The SHA-256 does not match |
 
 Writing pauses the motion core for tens of milliseconds per 4 KB, which is why the motor must be
-off. An upload takes about half a minute.
+off. An upload takes under a minute (about 40 s for 1.6 MB).
 
 ### Going Back
 

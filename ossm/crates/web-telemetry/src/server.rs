@@ -370,13 +370,17 @@ async fn receive_update(
     if content_length != Some(size) || body.len() > size as usize {
         return update_response(socket, "400 Bad Request", "size").await;
     }
+    // From here on the client is known (it has the token): a refusal is
+    // answered, then the rest of the image is read and dropped, so the client
+    // gets the reason instead of a reset connection
+    let unread = size as usize - body.len();
     let motor_off = || motion.state().phase == MotionPhase::Disabled;
     if !motor_off() {
-        return update_response(socket, "409 Conflict", "motor_on").await;
+        return refuse_upload(socket, buf, "409 Conflict", "motor_on", unread).await;
     }
     if let Err(reason) = (updater.begin)(size) {
         warn!("Firmware update could not start: {}", reason);
-        return update_response(socket, "500 Internal Server Error", reason).await;
+        return refuse_upload(socket, buf, "500 Internal Server Error", reason, unread).await;
     }
     if expect_continue {
         write_all_socket(socket, b"HTTP/1.1 100 Continue\r\n\r\n").await?;
@@ -400,14 +404,15 @@ async fn receive_update(
             }
             filled += n;
         }
+        let unread = (size - offset) as usize - want;
         if !motor_off() {
             warn!("Firmware update stopped: the motor was switched on");
-            return update_response(socket, "409 Conflict", "motor_on").await;
+            return refuse_upload(socket, buf, "409 Conflict", "motor_on", unread).await;
         }
         hasher.update(&buf[..want]);
         if let Err(reason) = (updater.write)(offset, &buf[..want]) {
             warn!("Firmware update failed at {} bytes: {}", offset, reason);
-            return update_response(socket, "422 Unprocessable Content", reason).await;
+            return refuse_upload(socket, buf, "422 Unprocessable Content", reason, unread).await;
         }
         offset += want as u32;
         filled = 0;
@@ -431,6 +436,26 @@ async fn receive_update(
     socket.close();
     Timer::after(Duration::from_millis(500)).await;
     (updater.restart)()
+}
+
+/// Answers an update that is being received with `{"ok":false,"reason":...}`,
+/// then reads and drops the `unread` rest of the image (while it keeps coming).
+async fn refuse_upload(
+    socket: &mut TcpSocket<'_>,
+    buf: &mut [u8; RX_BUFFER_SIZE],
+    status: &str,
+    reason: &str,
+    mut unread: usize,
+) -> Result<(), ServerError> {
+    update_response(socket, status, reason).await?;
+    while unread > 0 {
+        let take = unread.min(buf.len());
+        match embassy_time::with_timeout(Duration::from_secs(5), socket.read(&mut buf[..take])).await {
+            Ok(Ok(n)) if n > 0 => unread -= n,
+            _ => break,
+        }
+    }
+    Ok(())
 }
 
 /// Answers an update request with `{"ok":false,"reason":...}`
