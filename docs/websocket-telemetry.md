@@ -397,7 +397,7 @@ changes (checked 10 times per second), and at least once per second.
 | `homingCount` | Successful homing runs since the start |
 | `homingMs`    | Duration of the last successful homing run (ms) |
 | `minPosition`, `maxPosition` | Only once homing measured the rail (both ends): the usable range in mm, 15 mm from each end. Replaces the range from `hello` |
-| `fault`       | `null`, or a fault that needs a restart: `motor_unresponsive`, `motor_power_cycle`, `board_setup` |
+| `fault`       | `null`, or a fault that needs a restart: `motor_unresponsive`, `motor_power_cycle`, `board_setup`. After a fault at start-up (e.g. the motor's power is off) the machine still joins the WiFi, so the fault can be read here and firmware installed |
 | `torque`      | The motor's torque limit, 0..1 |
 | `uptime`      | Seconds since the machine started |
 | `heapFree`, `heapMin` | Free memory in bytes, now and the lowest since the start (when the platform reports it) |
