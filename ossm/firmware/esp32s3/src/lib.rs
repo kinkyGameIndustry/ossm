@@ -259,6 +259,7 @@ pub struct Esp32s3 {
         ble_remote::provisioning::WifiMode,
         Option<wifi_store::WifiStore>,
         Option<web_telemetry::AccessKey>,
+        Option<web_telemetry::ControlCode>,
     )>,
 }
 
@@ -374,7 +375,8 @@ impl Platform for Esp32s3 {
             let mut store = wifi_store::WifiStore::new();
             let mode = network::initial_mode(store.as_mut());
             let key = store.as_mut().and_then(|store| store.load_key());
-            self.wifi = Some((mode, store, key));
+            let code = store.as_mut().and_then(|store| store.load_code());
+            self.wifi = Some((mode, store, key, code));
         }
 
         let motor = motor::build(config.motor).await?;
@@ -522,11 +524,12 @@ impl Platform for Esp32s3 {
         let (wifi, bt) = self.radio.take().expect("start_remotes runs once");
         #[cfg(feature = "websocket")]
         let telemetry = match (self.motion.take(), self.wifi.take()) {
-            (Some(motion), Some((mode, store, key))) => Some(radio::Telemetry {
+            (Some(motion), Some((mode, store, key, code))) => Some(radio::Telemetry {
                 motion,
                 mode,
                 store,
                 key,
+                code,
                 update_interval_secs: UPDATE_INTERVAL_SECS,
             }),
             _ => None,

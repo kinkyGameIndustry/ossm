@@ -54,6 +54,9 @@ pub struct Security {
     pub control_code: Option<ControlCode>,
     /// Fills a buffer with cryptographically secure random bytes.
     pub random: fn(&mut [u8]),
+    /// Stores a new control code chosen by the controlling client (`code`
+    /// message). `None`: the code can not be changed.
+    pub change_code: Option<fn(&ControlCode) -> Result<(), &'static str>>,
 }
 
 /// Machine information sent to clients when they connect.
@@ -90,6 +93,7 @@ pub fn start(
     hostname: &'static str,
     security: Security,
 ) {
+    control::init(security.control_code, security.change_code);
     for id in 0..CONNECTIONS {
         spawner.must_spawn(server::connection_task(
             id,

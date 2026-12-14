@@ -1,15 +1,56 @@
 //! Controlling the machine over the WebSocket.
 //!
 //! Only clients that passed the encrypted handshake (see [`crate::secure`])
-//! get this far. A client unlocks control by sending the control code (6 digits, new at
-//! every start, readable over an encrypted BLE link, e.g. shown by the M5
-//! remote as a QR code). One client controls at a time. It must send a
+//! get this far. A client unlocks control by sending the control code (6
+//! digits, kept by the platform across restarts, readable over an encrypted
+//! BLE link, e.g. shown by the M5 remote as a QR code; the controlling client
+//! can change it). One client controls at a time. It must send a
 //! message at least every [`HEARTBEAT_TIMEOUT`]; if it goes quiet or
 //! disconnects, the machine pauses (it stops moving but stays homed).
 
+use core::cell::Cell;
 use core::sync::atomic::{AtomicU8, Ordering};
 
+use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex};
 use embassy_time::Duration;
+
+use crate::ControlCode;
+
+type ChangeCode = fn(&ControlCode) -> Result<(), &'static str>;
+
+/// The code that unlocks control, `None` when control is disabled
+static CODE: Mutex<CriticalSectionRawMutex, Cell<Option<ControlCode>>> = Mutex::new(Cell::new(None));
+static CHANGE_CODE: Mutex<CriticalSectionRawMutex, Cell<Option<ChangeCode>>> = Mutex::new(Cell::new(None));
+
+pub(crate) fn init(code: Option<ControlCode>, change: Option<ChangeCode>) {
+    CODE.lock(|cell| cell.set(code));
+    CHANGE_CODE.lock(|cell| cell.set(change));
+}
+
+/// The current control code, `None` when control is disabled.
+pub fn code() -> Option<ControlCode> {
+    CODE.lock(|cell| cell.get())
+}
+
+/// Whether the controlling client can change the code.
+pub fn code_changeable() -> bool {
+    code().is_some() && CHANGE_CODE.lock(|cell| cell.get()).is_some()
+}
+
+/// Changes the control code: `text` must be 6 digits. The platform stores it.
+pub fn change_code(text: &str) -> Result<(), &'static str> {
+    let new: ControlCode = text.as_bytes().try_into().map_err(|_| "invalid")?;
+    if !new.iter().all(u8::is_ascii_digit) {
+        return Err("invalid");
+    }
+    let change = CHANGE_CODE.lock(|cell| cell.get()).ok_or("unavailable")?;
+    if code().is_none() {
+        return Err("unavailable");
+    }
+    change(&new)?;
+    CODE.lock(|cell| cell.set(Some(new)));
+    Ok(())
+}
 
 /// A controlling client that is silent for this long pauses the machine.
 pub const HEARTBEAT_TIMEOUT: Duration = Duration::from_millis(2000);
@@ -70,6 +111,8 @@ pub enum Command<'a> {
     },
     /// Move to a position (fraction of the range, 0..1) and hold it
     Move(f64),
+    /// Change the control code (6 digits)
+    SetCode(&'a str),
     /// Announce a firmware image (see [`crate::update`]): its size in bytes
     /// and its SHA-256
     Update { size: u32, sha256: [u8; 32] },
@@ -97,6 +140,7 @@ pub fn parse(text: &str) -> Option<Command<'_>> {
             (size >= 1.0 && size <= u32::MAX as f64 && size as u32 as f64 == size)
                 .then(|| Command::Update { size: size as u32, sha256 })
         }
+        "code" => Some(Command::SetCode(string_field(text, "code")?)),
         "move" => number_field(text, "position")
             .filter(|position| (0.0..=1.0).contains(position))
             .map(Command::Move),
@@ -159,6 +203,7 @@ mod tests {
         assert_eq!(parse(r#"{"type":"stop"}"#), Some(Command::Stop));
         assert_eq!(parse(r#"{"type":"move","position":0.25}"#), Some(Command::Move(0.25)));
         assert_eq!(parse(r#"{"type":"move","position":1}"#), Some(Command::Move(1.0)));
+        assert_eq!(parse(r#"{"type":"code","code":"271828"}"#), Some(Command::SetCode("271828")));
         assert_eq!(
             parse(r#"{"type":"update","size":1048576,"sha256":"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"}"#),
             Some(Command::Update {

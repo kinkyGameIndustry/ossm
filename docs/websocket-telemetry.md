@@ -215,8 +215,8 @@ position  109.5 mm  velocity   227.2 mm/s  target  154.0 mm  (moving)
   your network traffic could change the page. Apps with their own copy of the client code are not
   affected. On your own home network this is not a practical concern.
 - Whoever has the key (or a photo of the QR code) can watch; give the link only to people you
-  trust, and make a new key if it leaked. Control additionally needs the code, which changes at
-  every start unless a fixed code was configured.
+  trust, and make a new key if it leaked. Control additionally needs the code; change it if it
+  leaked.
 - The key is stored unencrypted in the machine's flash: someone with physical access can read it.
 
 ## Live Viewer
@@ -323,6 +323,7 @@ Sent once, right after connecting.
 | `acceleration`    | `true` when `set` accepts `acceleration` (manual control's acceleration limit) |
 | `maxAcceleration` | mm/s²                                                         |
 | `control`         | Whether clients can take control with the control code        |
+| `codeChange`      | `true` when the controlling client can change the code (`code` message, 2.2.0 and later) |
 | `patterns`        | All patterns. `idx` matches `pattern` in the `state` message  |
 | `firmware`        | The running firmware (2.1.0 and later): `version`, `variant` (the board, e.g. `waveshare`), `update` (`true` when it can be updated over WiFi), `capacity` (largest update image in bytes) and `rolledBack` (`true` once, after an update that did not start properly sent the machine back to this firmware). See [Firmware Updates](#firmware-updates) |
 | `lastPanic`       | Only after a crash: `message` (with the code location) and `backtrace` (return addresses; decode with `xtensa-esp32s3-elf-addr2line -e` and the firmware ELF) of the panic that restarted the machine |
@@ -419,9 +420,15 @@ The startup log prints `Control code`. Paired clients can read it over the encry
 OSSM BLE service while Bluetooth is available. The M5 viewer QR code can carry both
 credentials in the URL fragment (`#key=<key>&code=<code>`).
 
-By default the firmware generates a fresh code on every boot, including the restart after
-Bluetooth setup. A build with `OSSM_CONTROL_CODE` set to exactly six digits uses that fixed
-code instead. Keep it private along with the access key.
+From version 2.2.0 the machine makes a random code at its first start and keeps it, like the
+access key: restarts and firmware updates do not change it, so you read it once (for example
+in the console of the [web flasher](web-flashing.md#read-the-access-key-and-control-code))
+and apps remember it. The controlling client can change it with
+`{"type":"code","code":"271828"}` (answer `{"type":"code","ok":true}`, or `ok:false` with
+`reason` `invalid`, `moving`, `fixed` or `store_failed`); `hello` then has `"codeChange":true`.
+A build with `OSSM_CONTROL_CODE` set to exactly six digits uses that fixed code instead, which
+can not be changed. Version 2.1.0 and older made a new code at every start. Keep the code
+private along with the access key.
 
 ![Viewer in control](images/websocket-telemetry/7-control.png)
 
@@ -454,6 +461,7 @@ can finish moving to and hold. See [manual control](../README.md#move-the-rod-wi
 | `{"type":"move","position":0.42}` | Move to a position (fraction of the range, 0–1) and hold it: manual control. The position is kept within the set depth and stroke (`depth - stroke` to `depth`), the range patterns move in. Stops a pattern; homes first if needed. Uses the current speed (at least 2% of the max velocity). A new position replaces the target of the move in progress right away, so the machine follows a drag smoothly (at most 10 updates per second are passed on). `play` returns to a pattern, `pause` stops following. The state then shows `"engine":"manual"` |
 | `{"type":"set","speed":0.5,"depth":0.8,"stroke":0.4,"sensation":-0.2}` | Any of these: speed, depth, stroke 0..1, sensation -1..1 (same as in `state`) |
 | `{"type":"update","size":1624608,"sha256":"<64 hex digits>"}` | Announce a firmware update image, see [Firmware Updates](#firmware-updates). Answer: `{"type":"update","ok":true,"token":"<32 hex digits>"}`, or `ok:false` with `reason` `motor_on`, `too_large`, `unavailable` or `unconfirmed` |
+| `{"type":"code","code":"271828"}` | Change the control code to these 6 digits (kept across restarts). Not while moving. Answer: `{"type":"code","ok":true}` or `ok:false` with `reason` |
 | `{"type":"set","acceleration":0.05}` | Acceleration limit of manual control (`move`) as a fraction of `maxAcceleration`, 0.01–1 (default 0.1). STOP still brakes with the full acceleration. Kept until the machine restarts |
 
 Without control, commands are answered with `{"type":"error","message":"not in control"}`, except

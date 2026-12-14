@@ -1,4 +1,4 @@
-# Install OSSM Firmware v2.1.0 from your browser
+# Install OSSM Firmware v2.2.0 from your browser
 
 Use a desktop Chrome or Edge browser, a USB data cable and the firmware image for your
 exact controller board. Keep the OSSM stationary and close any serial monitor or
@@ -6,13 +6,13 @@ other flasher before connecting.
 
 | Controller board | Download |
 |---|---|
-| OSSM Alt Edition (ESP32-S3) | [ossm-v2.1.0-ossm-alt.bin](https://github.com/kinkyGameIndustry/ossm/releases/download/v2.1.0/ossm-v2.1.0-ossm-alt.bin) |
-| Waveshare Industrial ESP32-S3-RS485-CAN | [ossm-v2.1.0-waveshare.bin](https://github.com/kinkyGameIndustry/ossm/releases/download/v2.1.0/ossm-v2.1.0-waveshare.bin) |
-| Seeed Studio XIAO ESP32-S3 with RS485 breakout | [ossm-v2.1.0-seeed-xiao.bin](https://github.com/kinkyGameIndustry/ossm/releases/download/v2.1.0/ossm-v2.1.0-seeed-xiao.bin) |
+| OSSM Alt Edition (ESP32-S3) | [ossm-v2.2.0-ossm-alt.bin](https://github.com/kinkyGameIndustry/ossm/releases/download/v2.2.0/ossm-v2.2.0-ossm-alt.bin) |
+| Waveshare Industrial ESP32-S3-RS485-CAN | [ossm-v2.2.0-waveshare.bin](https://github.com/kinkyGameIndustry/ossm/releases/download/v2.2.0/ossm-v2.2.0-waveshare.bin) |
+| Seeed Studio XIAO ESP32-S3 with RS485 breakout | [ossm-v2.2.0-seeed-xiao.bin](https://github.com/kinkyGameIndustry/ossm/releases/download/v2.2.0/ossm-v2.2.0-seeed-xiao.bin) |
 
 These ESP32-S3 images include Wi-Fi, Improv via BLE, the local web interface and the
 encrypted WebSocket. The original ESP32 OSSM Reference Board requires a different build.
-The [release page](https://github.com/kinkyGameIndustry/ossm/releases/tag/v2.1.0) also
+The [release page](https://github.com/kinkyGameIndustry/ossm/releases/tag/v2.2.0) also
 provides SHA-256 checksums.
 
 ## Flash over USB
@@ -40,7 +40,7 @@ Use **OSSM firmware** in the settings of
 `-ota.bin` image for your board and keep your Wi-Fi settings and access key. If an update does
 not start properly, the OSSM goes back to the previous firmware by itself.
 
-Coming from v2.0.0 or older: those versions cannot update over WiFi. Flash v2.1.0 over USB
+Coming from v2.0.0 or older: those versions cannot update over WiFi. Flash v2.2.0 over USB
 once, as described above. It brings a new partition table with two firmware slots.
 
 ## Connect after installation
@@ -49,9 +49,23 @@ once, as described above. It brings a new partition table with two firmware slot
 2. After successful setup, let the firmware save its settings and restart. Open
    [ossm.local](http://ossm.local/) from the same network. Use the IP address from the
    serial startup log if the local name does not resolve.
-3. Enter the new WebSocket access key. To operate the OSSM, choose **Live → Control**
-   and enter the current six-digit code. Find both in the serial startup log or use a
-   compatible M5 viewer QR code. Keep those credentials private.
+3. Enter the WebSocket access key. To operate the OSSM, choose **Live → Control**
+   and enter the six-digit control code. Read both as below, or use a compatible M5 viewer
+   QR code. Keep those credentials private.
+
+## Read the access key and control code
+
+The OSSM makes both at its first start and keeps them: restarts and updates over WiFi do
+not change them (the code since v2.2.0; older versions made a new one at every start). Read
+them once:
+
+1. Connect the controller over USB (the OSSM's own power supply may stay on) and open the
+   [Espressif Web Flasher](https://espressif.github.io/esptool-js/index.html).
+2. In the **Console** section, choose the serial port and click **Start**, then **Reset**.
+3. The startup log shows `WebSocket access key: ...` and `Control code: ...`.
+
+Apps such as OSSM Streaming Tools remember both. OSSM Streaming Tools can also set a code
+of your choice.
 
 See the [Wi-Fi and WebSocket guide](websocket-telemetry.md) for provisioning,
 credential handling and live control.
