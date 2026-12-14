@@ -167,11 +167,6 @@ fn nudge_core_0() {
 /// How far core 1 got starting up: 1 closure entered, 2 executor started,
 /// 3 motion task spawned, 4 ready signalled. Reported in the status.
 pub(crate) static CORE_1_STAGE: AtomicU8 = AtomicU8::new(0);
-/// Whether the motion loop runs on core 1 (it started, and this is not safe mode).
-#[cfg(feature = "websocket")]
-pub(crate) fn motion_core_running() -> bool {
-    CORE_1_STAGE.load(Ordering::Relaxed) == 4
-}
 /// Set when the previous start crashed early: the motion core is not started
 /// (see `init`). Stage 9 in the status.
 static SAFE_MODE: AtomicBool = AtomicBool::new(false);

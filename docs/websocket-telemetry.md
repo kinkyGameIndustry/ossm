@@ -552,12 +552,12 @@ off. An upload takes under a minute (about 40 s for 1.6 MB).
 
 ### Going Back
 
-The new firmware starts on trial. It is confirmed once it has run for 20 s with the motion core
-running, while the machine is not moving. Until then:
+The new firmware starts on trial. It is confirmed once it has run for 20 s and is on the network
+(so it can be updated again), while the machine is not moving. A motor fault does not count
+against it: that is the hardware, e.g. the motor's power being off. Until then:
 
 - a crash or a watchdog restart within its first 20 s selects the previous firmware again and
   restarts
-- a motion core that did not start does the same
 - a bootloader built with rollback support also goes back after any restart
 
 The previous firmware then reports `"rolledBack":true` in `hello`, once.

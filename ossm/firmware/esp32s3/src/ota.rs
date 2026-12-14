@@ -9,12 +9,13 @@
 //!
 //! Going back when an update does not work:
 //! - At its first start the new firmware marks itself `PendingVerify`. Once
-//!   it has run for [`CONFIRM_AFTER_SECS`] with the motion core running, and
-//!   the machine is not moving, it marks itself `Valid`.
+//!   it has run for [`CONFIRM_AFTER_SECS`] and is on the network (so it can
+//!   be updated again), and the machine is not moving, it marks itself
+//!   `Valid`. A motor fault does not count against it: that is the hardware
+//!   (e.g. the motor's power is off), not the firmware.
 //! - A start after a crash or watchdog reset within the first 20 s of an
-//!   unconfirmed firmware selects the previous slot again and restarts, as
-//!   does a motion core that did not start. That firmware then reports
-//!   `rolledBack` in `hello`, once.
+//!   unconfirmed firmware selects the previous slot again and restarts. That
+//!   firmware then reports `rolledBack` in `hello`, once.
 //! - A bootloader built with rollback support also goes back on its own,
 //!   after any restart before `Valid`; this works with either.
 
@@ -152,6 +153,9 @@ static ENTRIES: Mutex<Cell<Option<[Entry; 2]>>> = Mutex::new(Cell::new(None));
 static WRITING: Mutex<Cell<Option<Writing>>> = Mutex::new(Cell::new(None));
 /// This firmware is an update that still has to prove it works
 static UNCONFIRMED: AtomicBool = AtomicBool::new(false);
+/// The network is up (set by `network`): an update that gets here can be
+/// replaced over WiFi again
+static ONLINE: AtomicBool = AtomicBool::new(false);
 /// The variant this firmware is built for: updates must be for the same one
 static VARIANT: Mutex<Cell<&'static str>> = Mutex::new(Cell::new(""));
 
@@ -321,10 +325,14 @@ fn roll_back(layout: &Layout, entries: &[Entry; 2]) {
     }
 }
 
-/// Confirms an update once it has run long enough with the motion core
-/// running and the machine is not moving (writing otadata briefly pauses the
-/// motion core). Goes back to the previous firmware when the motion core did
-/// not start.
+/// Whether the network is up, see [`ONLINE`].
+pub fn set_online(online: bool) {
+    ONLINE.store(online, Ordering::Relaxed);
+}
+
+/// Confirms an update once it has run long enough without a crash, is on the
+/// network and the machine is not moving (writing otadata briefly pauses the
+/// motion core).
 #[embassy_executor::task]
 pub async fn confirm_task(motion: MotionObserver) {
     if !UNCONFIRMED.load(Ordering::Relaxed) {
@@ -334,15 +342,14 @@ pub async fn confirm_task(motion: MotionObserver) {
     let Some(layout) = critical_section::with(|cs| LAYOUT.borrow(cs).get()) else {
         return;
     };
-    if !crate::motion_core_running() {
-        error!("The motion core did not start with this firmware update");
-        if let Some(entries) = critical_section::with(|cs| ENTRIES.borrow(cs).get()) {
-            roll_back(&layout, &entries);
-        }
-        return;
-    }
+    let mut waiting_for_network = false;
     loop {
-        if !matches!(motion.state().phase, MotionPhase::Moving | MotionPhase::Stopping) {
+        let online = ONLINE.load(Ordering::Relaxed);
+        if !online && !waiting_for_network {
+            waiting_for_network = true;
+            info!("Firmware update: confirmed once on the network");
+        }
+        if online && !matches!(motion.state().phase, MotionPhase::Moving | MotionPhase::Stopping) {
             break;
         }
         Timer::after(Duration::from_secs(1)).await;
