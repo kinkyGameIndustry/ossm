@@ -551,6 +551,7 @@ async fn restart_after_setup_task(motion: MotionObserver) {
 async fn status_task(stack: Stack<'static>) {
     loop {
         stack.wait_config_up().await;
+        crate::ota::set_online(true);
         if let Some(config) = stack.config_v4() {
             if home_mode() {
                 let mut status: String<32> = String::new();
@@ -562,6 +563,7 @@ async fn status_task(stack: Stack<'static>) {
             }
         }
         stack.wait_config_down().await;
+        crate::ota::set_online(false);
     }
 }
 

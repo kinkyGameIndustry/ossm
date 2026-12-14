@@ -2,6 +2,7 @@
 //!
 //! - `GET /`   a built-in live viewer in the style of the web simulator
 //! - `GET /ws` (or any path with `Upgrade: websocket`) the telemetry stream
+//! - `POST /update` a new firmware image, see [`update`]
 //!
 //! Every WebSocket client must know the machine's access key: the session is
 //! authenticated and encrypted (see [`secure`]). Clients that also know the
@@ -20,6 +21,7 @@ mod json;
 pub mod mdns;
 pub mod secure;
 mod server;
+pub mod update;
 
 use embassy_executor::Spawner;
 use embassy_net::Stack;

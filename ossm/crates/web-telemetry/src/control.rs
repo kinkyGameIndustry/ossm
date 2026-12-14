@@ -70,6 +70,9 @@ pub enum Command<'a> {
     },
     /// Move to a position (fraction of the range, 0..1) and hold it
     Move(f64),
+    /// Announce a firmware image (see [`crate::update`]): its size in bytes
+    /// and its SHA-256
+    Update { size: u32, sha256: [u8; 32] },
 }
 
 /// Parse a message like `{"type":"play","pattern":3}`. Only flat objects with
@@ -88,6 +91,12 @@ pub fn parse(text: &str) -> Option<Command<'_>> {
         "pause" => Some(Command::Pause),
         "resume" => Some(Command::Resume),
         "stop" => Some(Command::Stop),
+        "update" => {
+            let size = number_field(text, "size")?;
+            let sha256 = crate::update::parse_hex::<32>(string_field(text, "sha256")?)?;
+            (size >= 1.0 && size <= u32::MAX as f64 && size as u32 as f64 == size)
+                .then(|| Command::Update { size: size as u32, sha256 })
+        }
         "move" => number_field(text, "position")
             .filter(|position| (0.0..=1.0).contains(position))
             .map(Command::Move),
@@ -151,6 +160,16 @@ mod tests {
         assert_eq!(parse(r#"{"type":"move","position":0.25}"#), Some(Command::Move(0.25)));
         assert_eq!(parse(r#"{"type":"move","position":1}"#), Some(Command::Move(1.0)));
         assert_eq!(
+            parse(r#"{"type":"update","size":1048576,"sha256":"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"}"#),
+            Some(Command::Update {
+                size: 1_048_576,
+                sha256: [
+                    0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
+                    0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
+                ],
+            })
+        );
+        assert_eq!(
             parse(r#"{"type":"set","speed":0.5,"sensation":-0.25}"#),
             Some(Command::Set { speed: Some(0.5), depth: None, stroke: None, sensation: Some(-0.25), acceleration: None })
         );
@@ -171,6 +190,11 @@ mod tests {
         assert_eq!(parse(r#"{"type":"move","position":-0.1}"#), None);
         assert_eq!(parse(r#"{"type":"move"}"#), None);
         assert_eq!(parse(r#"{"type":"explode"}"#), None);
+        assert_eq!(parse(r#"{"type":"update","size":10,"sha256":"00"}"#), None);
+        assert_eq!(
+            parse(r#"{"type":"update","size":1.5,"sha256":"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"}"#),
+            None
+        );
         assert_eq!(parse("not json"), None);
         // A value that looks like a key does not count
         assert_eq!(parse(r#"{"note":"type","type":"pause"}"#), Some(Command::Pause));

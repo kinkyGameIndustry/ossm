@@ -14,10 +14,14 @@ compile_error!(
 
 mod board;
 mod diagnostics;
+#[cfg(feature = "websocket")]
+mod flash;
 mod indicator;
 mod motor;
 #[cfg(feature = "websocket")]
 mod network;
+#[cfg(feature = "websocket")]
+mod ota;
 mod radio;
 #[cfg(feature = "websocket")]
 mod wifi_store;
@@ -194,6 +198,9 @@ impl MotionStage {
 }
 
 pub struct Config {
+    /// The board this firmware is built for (the binary's name, e.g.
+    /// `waveshare`): firmware updates must be for the same one
+    pub variant: &'static str,
     pub motor: MotorConfig,
     pub indicator: Option<IndicatorConfig>,
     pub wifi: WIFI<'static>,
@@ -346,7 +353,25 @@ impl Platform for Esp32s3 {
         // Flash can only be read safely before the motion core starts
         #[cfg(feature = "websocket")]
         {
-            let mut store = wifi_store::WifiStore::new(config.flash);
+            flash::init(config.flash);
+            // May go back to the previous firmware (and restart) when this
+            // one is an update that crashed early
+            let boot = ota::init(config.variant, crashed_early);
+            web_telemetry::update::set(
+                web_telemetry::update::Firmware {
+                    version: env!("CARGO_PKG_VERSION"),
+                    variant: config.variant,
+                    rolled_back: boot.rolled_back,
+                },
+                boot.available.then_some(web_telemetry::update::Updater {
+                    capacity: ota::capacity(),
+                    begin: ota::begin,
+                    write: ota::write,
+                    activate: ota::activate,
+                    restart: ota::restart,
+                }),
+            );
+            let mut store = wifi_store::WifiStore::new();
             let mode = network::initial_mode(store.as_mut());
             let key = store.as_mut().and_then(|store| store.load_key());
             self.wifi = Some((mode, store, key));
@@ -476,8 +501,21 @@ impl Platform for Esp32s3 {
         #[cfg(feature = "websocket")]
         {
             self.motion = Some(motion.clone());
+            self.spawner.must_spawn(ota::confirm_task(motion.clone()));
         }
         indicator::start(&self.spawner, self.indicator.take(), motion, patterns);
+    }
+
+    /// Starts the network (`websocket` feature), so the fault shows in the
+    /// viewer and apps, and firmware updates still work: a motor without
+    /// power must not make the machine unreachable.
+    fn start_after_fault(&mut self, patterns: &'static PatternSender) {
+        #[cfg(feature = "websocket")]
+        if self.radio.is_some() && self.wifi.is_some() {
+            self.start_remotes(patterns, &MotionLimits::default());
+        }
+        #[cfg(not(feature = "websocket"))]
+        let _ = patterns;
     }
 
     fn start_remotes(&mut self, patterns: &'static PatternSender, limits: &MotionLimits) {

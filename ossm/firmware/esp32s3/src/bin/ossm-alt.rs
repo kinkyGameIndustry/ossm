@@ -4,7 +4,17 @@
 use {esp_backtrace as _, esp_println as _};
 use ossm::{Ossm, OssmMode, patterns};
 
-esp_bootloader_esp_idf::esp_app_desc!();
+// The project name is the board, so updates over WiFi can check they fit it
+esp_bootloader_esp_idf::esp_app_desc!(
+    env!("CARGO_PKG_VERSION"),
+    env!("CARGO_BIN_NAME"),
+    esp_bootloader_esp_idf::BUILD_TIME,
+    esp_bootloader_esp_idf::BUILD_DATE,
+    esp_bootloader_esp_idf::ESP_IDF_COMPATIBLE_VERSION,
+    esp_bootloader_esp_idf::MMU_PAGE_SIZE,
+    0,
+    u16::MAX
+);
 
 #[esp_rtos::main]
 async fn main(spawner: embassy_executor::Spawner) {
@@ -14,6 +24,7 @@ async fn main(spawner: embassy_executor::Spawner) {
         .expect("Failed to initialize RMT");
 
     let config = esp32s3::Config {
+        variant: env!("CARGO_BIN_NAME"),
         indicator: Some(ossm_esp::indicator::ws2812b::Config {
             channel: rmt.channel0,
             panic_channel: rmt.channel1,
