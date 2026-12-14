@@ -18,6 +18,7 @@ on the same network. The built-in viewer needs no separate server or cloud accou
 | [Mouse and touch control](#move-the-rod-with-a-mouse-or-finger) | Drag the rod tip in **Live** to set a position. The firmware updates the target during motion and holds the final position. |
 | [Encrypted WebSocket](#building-apps) | Stream motion samples at 100 Hz, read machine status and build a controller using the same commands as the viewer. |
 | [M5 remote](https://github.com/kinkyGameIndustry/OSSM-M5-Remote/tree/home-wifi-channel) | Read the machine's pattern list, select patterns by name and open the viewer from a QR code. |
+| 🆕 [Updates over WiFi](docs/websocket-telemetry.md#firmware-updates) | From v2.1.0, install new firmware from OSSM Streaming Tools or a script, without a cable. An update that does not start properly goes back to the previous firmware by itself. |
 | [Status LED](#status-led-colors) | On OSSM Alt, see when Wi-Fi is connecting, setup is available or an app has control. |
 
 The optional [Tip Control app](apps/ossm-tip-control/README.md) runs on your computer.
@@ -69,9 +70,13 @@ Motors: 57AIM series (RS485/Modbus or step/dir).
 ## Installing The Firmware
 
 Download the pre-built image for your ESP32-S3 board from
-[OSSM Firmware v2.0.0](https://github.com/kinkyGameIndustry/ossm/releases/tag/v2.0.0).
+[OSSM Firmware v2.1.0](https://github.com/kinkyGameIndustry/ossm/releases/tag/v2.1.0).
 The [web flashing guide](docs/web-flashing.md) shows how to upload it over USB and
 configure Wi-Fi from Android or iPhone.
+
+**Coming from v2.0.0 or older?** Flash v2.1.0 once over USB. It brings a new partition table with
+two firmware slots, which only a USB flash can write. After that,
+[updates go over WiFi](docs/websocket-telemetry.md#firmware-updates).
 
 ### Build and flash from source
 

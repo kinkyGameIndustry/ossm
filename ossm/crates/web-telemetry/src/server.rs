@@ -16,14 +16,16 @@ use embassy_sync::{
 use embassy_time::{Duration, Instant, Ticker, Timer};
 use heapless::{String, Vec};
 use log::{debug, info, warn};
-use ossm::{MotionObserver, MotionSampleSubscriber};
+use ossm::{MotionObserver, MotionPhase, MotionSampleSubscriber};
 use pattern_engine::{
     EnginePhase, PatternEvent, PatternSender, PatternState, PatternUpdate, pattern_list,
 };
 use sha1::{Digest, Sha1};
+use sha2::Sha256;
 
 use crate::control::{self, Command};
 use crate::secure::{self, Cipher, PROOF_LENGTH, SALT_LENGTH, TAG_LENGTH};
+use crate::update;
 use crate::{CONNECTIONS, ControlCode, HTTP_PORT, MAX_CLIENTS, MachineInfo, Security, json};
 
 struct Asset {
@@ -213,6 +215,8 @@ async fn handle_connection(
     let mut ws_key = None;
     let mut gzip = false;
     let mut cached_etag = None;
+    let mut content_length = None;
+    let mut expect_continue = false;
     for line in lines {
         if let Some((name, value)) = line.split_once(':') {
             let (name, value) = (name.trim(), value.trim());
@@ -224,8 +228,31 @@ async fn handle_connection(
                 gzip = value.split(',').any(|coding| coding.trim().starts_with("gzip"));
             } else if name.eq_ignore_ascii_case("if-none-match") {
                 cached_etag = Some(value);
+            } else if name.eq_ignore_ascii_case("content-length") {
+                content_length = value.parse::<u32>().ok();
+            } else if name.eq_ignore_ascii_case("expect") {
+                expect_continue = value.eq_ignore_ascii_case("100-continue");
             }
         }
+    }
+
+    if method == "POST" && path.split('?').next() == Some("/update") {
+        // Copied: the request text lives in `buf`, which takes the image
+        let token: Option<String<32>> = path
+            .split_once('?')
+            .and_then(|(_, query)| query.split('&').find_map(|pair| pair.strip_prefix("token=")))
+            .and_then(|token| String::try_from(token).ok());
+        let body_start = header_end + 4;
+        return receive_update(
+            socket,
+            &mut buf,
+            body_start..len,
+            token.as_deref(),
+            content_length,
+            expect_continue,
+            motion,
+        )
+        .await;
     }
 
     if method != "GET" {
@@ -317,6 +344,111 @@ async fn handle_connection(
     Ok(())
 }
 
+/// Size of the parts a firmware image is written in (see [`update::Updater::write`])
+const UPDATE_PART: usize = RX_BUFFER_SIZE;
+/// The client must keep sending the image: a pause this long ends the update
+const UPDATE_READ_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// `POST /update?token=...`: receives a firmware image announced over the
+/// WebSocket, see [`update`]. On success restarts into it.
+async fn receive_update(
+    socket: &mut TcpSocket<'_>,
+    buf: &mut [u8; RX_BUFFER_SIZE],
+    body: core::ops::Range<usize>,
+    token: Option<&str>,
+    content_length: Option<u32>,
+    expect_continue: bool,
+    motion: &MotionObserver,
+) -> Result<(), ServerError> {
+    let Some(updater) = update::updater() else {
+        return update_response(socket, "404 Not Found", "unavailable").await;
+    };
+    let Some((size, sha256)) = token.and_then(update::redeem) else {
+        warn!("Firmware update refused: unknown or expired token");
+        return update_response(socket, "403 Forbidden", "token").await;
+    };
+    if content_length != Some(size) || body.len() > size as usize {
+        return update_response(socket, "400 Bad Request", "size").await;
+    }
+    let motor_off = || motion.state().phase == MotionPhase::Disabled;
+    if !motor_off() {
+        return update_response(socket, "409 Conflict", "motor_on").await;
+    }
+    if let Err(reason) = (updater.begin)(size) {
+        warn!("Firmware update could not start: {}", reason);
+        return update_response(socket, "500 Internal Server Error", reason).await;
+    }
+    if expect_continue {
+        write_all_socket(socket, b"HTTP/1.1 100 Continue\r\n\r\n").await?;
+    }
+    info!("Receiving a firmware image of {} bytes", size);
+
+    // The part of the body that came with the headers goes first
+    let mut filled = body.len();
+    buf.copy_within(body, 0);
+    let mut hasher = Sha256::new();
+    let mut offset = 0u32;
+    while offset < size {
+        let want = UPDATE_PART.min((size - offset) as usize);
+        while filled < want {
+            let n = embassy_time::with_timeout(UPDATE_READ_TIMEOUT, socket.read(&mut buf[filled..want]))
+                .await
+                .map_err(|_| ServerError::Protocol("firmware upload stalled"))??;
+            if n == 0 {
+                warn!("Firmware upload ended after {} of {} bytes", offset as usize + filled, size);
+                return Err(ServerError::Closed);
+            }
+            filled += n;
+        }
+        if !motor_off() {
+            warn!("Firmware update stopped: the motor was switched on");
+            return update_response(socket, "409 Conflict", "motor_on").await;
+        }
+        hasher.update(&buf[..want]);
+        if let Err(reason) = (updater.write)(offset, &buf[..want]) {
+            warn!("Firmware update failed at {} bytes: {}", offset, reason);
+            return update_response(socket, "422 Unprocessable Content", reason).await;
+        }
+        offset += want as u32;
+        filled = 0;
+    }
+
+    if hasher.finalize().as_slice() != sha256 {
+        warn!("Firmware update refused: the image does not match its SHA-256");
+        return update_response(socket, "400 Bad Request", "checksum").await;
+    }
+    if let Err(reason) = (updater.activate)() {
+        warn!("Firmware update could not be activated: {}", reason);
+        return update_response(socket, "500 Internal Server Error", reason).await;
+    }
+    info!("Firmware update written, restarting into it");
+    write_all_socket(
+        socket,
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}",
+    )
+    .await?;
+    let _ = embassy_time::with_timeout(Duration::from_secs(2), socket.flush()).await;
+    socket.close();
+    Timer::after(Duration::from_millis(500)).await;
+    (updater.restart)()
+}
+
+/// Answers an update request with `{"ok":false,"reason":...}`
+async fn update_response(socket: &mut TcpSocket<'_>, status: &str, reason: &str) -> Result<(), ServerError> {
+    let mut body: String<96> = String::new();
+    let _ = write!(body, r#"{{"ok":false,"reason":"{}"}}"#, reason);
+    let mut header: String<160> = String::new();
+    let _ = write!(
+        header,
+        "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        status,
+        body.len()
+    );
+    write_all_socket(socket, header.as_bytes()).await?;
+    write_all_socket(socket, body.as_bytes()).await?;
+    Ok(())
+}
+
 /// `base64(sha1(key + GUID))` as described in RFC 6455 4.2.2
 fn websocket_accept_key(key: &str) -> String<28> {
     let mut hasher = Sha1::new();
@@ -403,7 +535,7 @@ async fn run_websocket(
     // stuck on a slow network must not delay pausing a quiet controller
     let reading = async {
         match select(
-            read_loop(&mut reader, &mut receive, &pong, session, patterns, &replies),
+            read_loop(&mut reader, &mut receive, &pong, session, patterns, motion, security.random, &replies),
             heartbeat_loop(session, patterns, &replies),
         )
         .await
@@ -578,12 +710,15 @@ async fn read_frame(
 }
 
 /// Reads client frames. Returns Ok when the client sends a close frame.
+#[allow(clippy::too_many_arguments)]
 async fn read_loop(
     reader: &mut TcpReader<'_>,
     receive: &mut Cipher,
     pong: &PongSignal,
     session: &Session,
     patterns: &PatternSender,
+    motion: &MotionObserver,
+    random: fn(&mut [u8]),
     replies: &Replies,
 ) -> Result<(), ServerError> {
     let mut payload: Vec<u8, MAX_TEXT_PAYLOAD> = Vec::new();
@@ -596,7 +731,7 @@ async fn read_loop(
             OPCODE_BINARY if frame.complete => {
                 // Every message must decrypt, in order
                 let text = receive.open(&mut payload).ok_or(ServerError::Unauthorized)?;
-                handle_message(text, session, patterns, replies).await?;
+                handle_message(text, session, patterns, motion, random, replies).await?;
             }
             OPCODE_BINARY => return Err(ServerError::Protocol("message too large")),
             OPCODE_TEXT | OPCODE_CONTINUATION => {
@@ -653,6 +788,8 @@ async fn handle_message(
     payload: &[u8],
     session: &Session,
     patterns: &PatternSender,
+    motion: &MotionObserver,
+    random: fn(&mut [u8]),
     replies: &Replies,
 ) -> Result<(), ServerError> {
     session.last_message.set(Instant::now());
@@ -696,6 +833,22 @@ async fn handle_message(
         Command::Move(_) if !session.controlling.get() => {}
         _ if !session.controlling.get() => {
             reply(replies, r#"{"type":"error","message":"not in control"}"#);
+        }
+        Command::Update { size, sha256 } => {
+            let motor_off = motion.state().phase == MotionPhase::Disabled;
+            match update::announce(size, sha256, motor_off, random) {
+                Ok(token) => {
+                    info!("Firmware update of {} bytes announced by client {}", size, session.id);
+                    let mut text: Reply = String::new();
+                    let _ = write!(text, r#"{{"type":"update","ok":true,"token":"{}"}}"#, token);
+                    reply_surely(replies, &text).await;
+                }
+                Err(refusal) => {
+                    let mut text: Reply = String::new();
+                    let _ = write!(text, r#"{{"type":"update","ok":false,"reason":"{}"}}"#, refusal.reason());
+                    reply_surely(replies, &text).await;
+                }
+            }
         }
         Command::Play(pattern) if pattern < pattern_list().len() => {
             patterns.send(PatternEvent::Play(pattern));

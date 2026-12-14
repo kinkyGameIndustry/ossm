@@ -6,6 +6,7 @@ standard library: the encrypted handshake, the messages, and optionally control.
 
     python3 scripts/ossm-client.py ws://ossm.local/ws --key <access key>
     python3 scripts/ossm-client.py ws://ossm.local/ws --key <key> --code 123456 --play 0
+    python3 scripts/ossm-client.py ws://ossm.local/ws --key <key> --code 123456 --update ossm-v2.1.0-waveshare-ota.bin
 
 Try it without a machine: `just telemetry-mock`, then use the key it prints.
 """
@@ -13,6 +14,7 @@ Try it without a machine: `just telemetry-mock`, then use the key it prints.
 import argparse
 import asyncio
 import base64
+import hashlib
 import json
 import os
 import sys
@@ -44,12 +46,30 @@ async def read_frame(reader):
     return head[0] & 0x0F, await reader.readexactly(length)
 
 
+async def post_image(url, token: str, image: bytes) -> str:
+    """POST /update?token=... with the image (see docs/websocket-telemetry.md, Firmware updates)."""
+    reader, writer = await asyncio.open_connection(url.hostname, url.port or 80)
+    writer.write(f"POST /update?token={token} HTTP/1.1\r\nHost: {url.hostname}\r\n"
+                 f"Content-Type: application/octet-stream\r\nContent-Length: {len(image)}\r\n\r\n".encode())
+    for start in range(0, len(image), 16384):
+        writer.write(image[start:start + 16384])
+        await writer.drain()
+        print(f"\r  {min(start + 16384, len(image)) * 100 // len(image)}%", end="", flush=True)
+    print()
+    response = await reader.read()
+    writer.close()
+    body = response.decode(errors="replace").split("\r\n\r\n", 1)[-1]
+    return body[body.find("{"):body.rfind("}") + 1] or body
+
+
 async def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("url", help="e.g. ws://ossm.local/ws")
     parser.add_argument("--key", required=True, help="the access key (43 characters)")
     parser.add_argument("--code", help="control code, to control the machine")
     parser.add_argument("--play", type=int, help="pattern to play (needs --code)")
+    parser.add_argument("--update", type=Path, help="install this firmware update image (...-ota.bin, needs --code); "
+                        "stops the machine first")
     args = parser.parse_args()
 
     url = urlparse(args.url)
@@ -83,6 +103,8 @@ async def main() -> None:
 
     last_print = 0.0
     last_settings = None
+    image = b""
+    announced = False
     while True:
         opcode, payload = await read_frame(reader)
         if opcode == 0x8:
@@ -99,6 +121,8 @@ async def main() -> None:
         if m["type"] == "hello":
             print(f"Connected. Range {m['minPosition']}-{m['maxPosition']} mm, {m['rateHz']} samples/s, "
                   f"{len(m['patterns'])} patterns")
+            if "firmware" in m:
+                print(f"Firmware {m['firmware']}")
             if args.code:
                 send({"type": "auth", "code": args.code})
         elif m["type"] == "auth":
@@ -107,7 +131,21 @@ async def main() -> None:
                 asyncio.ensure_future(heartbeat())
                 if args.play is not None:
                     send({"type": "play", "pattern": args.play})
+                if args.update:
+                    image = args.update.read_bytes()
+                    # The motor must be off: stop, then announce once the status says so
+                    send({"type": "stop"})
+        elif m["type"] == "update":
+            if not m["ok"]:
+                sys.exit(f"Update refused: {m['reason']}")
+            print(f"Sending {len(image)} bytes...")
+            result = await post_image(url, m["token"], image)
+            print(f"Machine answered: {result}. It restarts into the new firmware.")
+            return
         elif m["type"] == "status":
+            if args.update and not announced and m["control"] == "you" and m["motor"] == "disabled":
+                announced = True
+                send({"type": "update", "size": len(image), "sha256": hashlib.sha256(image).hexdigest()})
             print(f"status: motor {m['motor']}, calibration {m['homing']} "
                   f"({m['homingCount']}x, last {m['homingMs']} ms), fault {m['fault']}, "
                   f"torque {m['torque']:.0%}, clients {m['clients']}, control {m['control']}")

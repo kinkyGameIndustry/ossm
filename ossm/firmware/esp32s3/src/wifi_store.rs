@@ -10,8 +10,6 @@ use embedded_storage::{ReadStorage, Storage};
 use esp_bootloader_esp_idf::partitions::{
     DataPartitionSubType, PARTITION_TABLE_MAX_LEN, PartitionType, read_partition_table,
 };
-use esp_hal::peripherals::FLASH;
-use esp_storage::FlashStorage;
 use heapless::String;
 use log::{error, info, warn};
 
@@ -34,7 +32,6 @@ const KEY_CRC_OFFSET: usize = 5 + 32;
 const KEY_RECORD_SIZE: usize = KEY_CRC_OFFSET + 4;
 
 pub struct WifiStore {
-    flash: FlashStorage<'static>,
     offset: u32,
 }
 
@@ -43,19 +40,19 @@ impl WifiStore {
     ///
     /// Must be called before the second core runs: reading the flash while the
     /// other core executes from it is not safe.
-    pub fn new(flash: FLASH<'static>) -> Option<Self> {
-        // Writes park the motion core, see `save`
-        let mut flash = FlashStorage::new(flash).multicore_auto_park();
-
+    pub fn new() -> Option<Self> {
         let mut table = [0u8; PARTITION_TABLE_MAX_LEN];
-        let nvs = match read_partition_table(&mut flash, &mut table)
-            .ok()
-            .and_then(|table| {
+        let nvs = crate::flash::with(|flash| {
+            read_partition_table(flash, &mut table).ok().and_then(|table| {
                 table
                     .find_partition(PartitionType::Data(DataPartitionSubType::Nvs))
                     .ok()
                     .flatten()
-            }) {
+                    .map(|nvs| (nvs.offset(), nvs.len()))
+            })
+        })
+        .flatten();
+        let (nvs_offset, nvs_len) = match nvs {
             Some(nvs) => nvs,
             None => {
                 error!("No nvs partition, WiFi settings from remotes can not be stored");
@@ -64,22 +61,21 @@ impl WifiStore {
         };
 
         Some(Self {
-            offset: nvs.offset() + nvs.len() - SECTOR_SIZE,
-            flash,
+            offset: nvs_offset + nvs_len - SECTOR_SIZE,
         })
     }
 
     /// The stored settings, if any. Same restriction as [`new`](Self::new).
     pub fn load(&mut self) -> Option<WifiMode> {
         let mut record = [0u8; RECORD_SIZE];
-        self.flash.read(self.offset, &mut record).ok()?;
+        crate::flash::with(|flash| flash.read(self.offset, &mut record))?.ok()?;
         decode(&record)
     }
 
     /// The stored WebSocket access key, if any. Same restriction as [`new`](Self::new).
     pub fn load_key(&mut self) -> Option<[u8; 32]> {
         let mut record = [0u8; KEY_RECORD_SIZE];
-        self.flash.read(self.offset + KEY_RECORD_OFFSET, &mut record).ok()?;
+        crate::flash::with(|flash| flash.read(self.offset + KEY_RECORD_OFFSET, &mut record))?.ok()?;
         if record[..4] != KEY_MAGIC || record[4] != VERSION {
             return None;
         }
@@ -100,15 +96,16 @@ impl WifiStore {
         let crc = CRC.checksum(&record[..KEY_CRC_OFFSET]);
         record[KEY_CRC_OFFSET..].copy_from_slice(&crc.to_le_bytes());
         let offset = self.offset + KEY_RECORD_OFFSET;
-        match critical_section::with(|_| self.flash.write(offset, &record)) {
-            Ok(()) => {
+        match crate::flash::with(|flash| flash.write(offset, &record)) {
+            Some(Ok(())) => {
                 info!("Stored the access key");
                 true
             }
-            Err(err) => {
+            Some(Err(err)) => {
                 warn!("Could not store the access key: {:?}", err);
                 false
             }
+            None => false,
         }
     }
 
@@ -118,19 +115,17 @@ impl WifiStore {
     /// only call this while the machine is not moving.
     pub fn save(&mut self, mode: &WifiMode) -> bool {
         let record = encode(mode);
-        // Take the critical section first: the motion core is then parked while
-        // it can not be holding it, so this core can not deadlock on it.
-        let result =
-            critical_section::with(|_| self.flash.write(self.offset, &record));
-        match result {
-            Ok(()) => {
+        // In a critical section, see `flash::with`
+        match crate::flash::with(|flash| flash.write(self.offset, &record)) {
+            Some(Ok(())) => {
                 info!("Stored WiFi settings");
                 true
             }
-            Err(err) => {
+            Some(Err(err)) => {
                 warn!("Could not store WiFi settings: {:?}", err);
                 false
             }
+            None => false,
         }
     }
 }

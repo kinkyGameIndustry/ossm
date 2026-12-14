@@ -324,6 +324,7 @@ Sent once, right after connecting.
 | `maxAcceleration` | mm/s²                                                         |
 | `control`         | Whether clients can take control with the control code        |
 | `patterns`        | All patterns. `idx` matches `pattern` in the `state` message  |
+| `firmware`        | The running firmware (2.1.0 and later): `version`, `variant` (the board, e.g. `waveshare`), `update` (`true` when it can be updated over WiFi), `capacity` (largest update image in bytes) and `rolledBack` (`true` once, after an update that did not start properly sent the machine back to this firmware). See [Firmware Updates](#firmware-updates) |
 | `lastPanic`       | Only after a crash: `message` (with the code location) and `backtrace` (return addresses; decode with `xtensa-esp32s3-elf-addr2line -e` and the firmware ELF) of the panic that restarted the machine |
 
 ### `bootlog`
@@ -452,6 +453,7 @@ can finish moving to and hold. See [manual control](../README.md#move-the-rod-wi
 | `{"type":"pause"}`, `{"type":"resume"}`, `{"type":"stop"}` | |
 | `{"type":"move","position":0.42}` | Move to a position (fraction of the range, 0–1) and hold it: manual control. The position is kept within the set depth and stroke (`depth - stroke` to `depth`), the range patterns move in. Stops a pattern; homes first if needed. Uses the current speed (at least 2% of the max velocity). A new position replaces the target of the move in progress right away, so the machine follows a drag smoothly (at most 10 updates per second are passed on). `play` returns to a pattern, `pause` stops following. The state then shows `"engine":"manual"` |
 | `{"type":"set","speed":0.5,"depth":0.8,"stroke":0.4,"sensation":-0.2}` | Any of these: speed, depth, stroke 0..1, sensation -1..1 (same as in `state`) |
+| `{"type":"update","size":1624608,"sha256":"<64 hex digits>"}` | Announce a firmware update image, see [Firmware Updates](#firmware-updates). Answer: `{"type":"update","ok":true,"token":"<32 hex digits>"}`, or `ok:false` with `reason` `motor_on`, `too_large` or `unavailable` |
 | `{"type":"set","acceleration":0.05}` | Acceleration limit of manual control (`move`) as a fraction of `maxAcceleration`, 0.01–1 (default 0.1). STOP still brakes with the full acceleration. Kept until the machine restarts |
 
 Without control, commands are answered with `{"type":"error","message":"not in control"}`, except
@@ -482,6 +484,93 @@ ws.onmessage = (ev) => {
   }
 };
 ```
+
+## Firmware Updates
+
+From version 2.1.0 the ESP32-S3 firmware updates itself over WiFi. The
+[OSSM Streaming Tools](https://github.com/kinkyGameIndustry/ossmstreamingtools) app does it
+from its settings (**OSSM firmware**), with the latest release or a file. The example app
+does it from the command line:
+
+```sh
+python3 scripts/ossm-client.py ws://ossm.local/ws --key <access key> --code 042137 \
+  --update ossm-v2.1.0-waveshare-ota.bin
+```
+
+Use the image ending in **`-ota.bin`** (the app alone). The other `.bin` of a release is the
+whole flash for USB.
+
+### Getting There Once
+
+Firmware 2.0.0 and older has a single app partition. 2.1.0 needs a new partition table with two
+app slots, which only a USB flash can write: flash the 2.1.0 image for your board once, as in the
+[web flashing guide](web-flashing.md). That erases the saved WiFi and access key. Every update after
+that goes over WiFi and keeps them.
+
+| Partition | Offset | Size | |
+|---|---|---|---|
+| `nvs` | `0x9000` | 24 KB | WiFi settings and access key (unchanged) |
+| `phy_init` | `0xf000` | 4 KB | |
+| `otadata` | `0x10000` | 8 KB | Which slot starts (ESP-IDF format) |
+| `ota_0` | `0x20000` | 1984 KB | App slot |
+| `ota_1` | `0x210000` | 1984 KB | App slot |
+
+This needs 4 MB of flash or more. `just flash` writes the partition table and clears `otadata`,
+so the bootloader starts the image just flashed (`ota_0`).
+
+### Protocol
+
+1. The controlling client stops the machine (`stop`) and waits for `"motor":"disabled"` in
+   `status`.
+2. It announces the image over the encrypted WebSocket:
+   `{"type":"update","size":<bytes>,"sha256":"<hex>"}`. The machine answers with a one-time
+   token, valid for 60 s.
+3. It sends the image: `POST /update?token=<token>` with `Content-Length: <size>` and the
+   image as the body (plain HTTP on port 80, `Expect: 100-continue` is supported).
+4. The machine writes it to the slot that does not run, checks it, and answers `200`
+   `{"ok":true}`. Then it restarts into the new firmware. Errors are answered with
+   `{"ok":false,"reason":"..."}`.
+
+The image itself is not encrypted, but the machine only accepts it when its SHA-256 matches
+the one announced over the authenticated connection, so only a client with the access key and
+the control code can install firmware. It also refuses:
+
+| `reason` | |
+|---|---|
+| `token` | Unknown, used or expired token |
+| `size` | `Content-Length` differs from the announced size |
+| `motor_on` | The motor is on (also when it is switched on during the upload) |
+| `not_firmware` | Not an ESP app image (e.g. the merged USB image) |
+| `wrong_chip` | Not for the ESP32-S3 |
+| `wrong_board` | For another board: the app descriptor's project name must match `firmware.variant` |
+| `too_old` | Older than 2.1.0, which could not update itself again |
+| `unconfirmed` | The running firmware is an update still on trial (see below); try again a minute after the start |
+| `checksum` | The SHA-256 does not match |
+
+Writing pauses the motion core for tens of milliseconds per 4 KB, which is why the motor must be
+off. An upload takes about half a minute.
+
+### Going Back
+
+The new firmware starts on trial. It is confirmed once it has run for 20 s with the motion core
+running, while the machine is not moving. Until then:
+
+- a crash or a watchdog restart within its first 20 s selects the previous firmware again and
+  restarts
+- a motion core that did not start does the same
+- a bootloader built with rollback support also goes back after any restart
+
+The previous firmware then reports `"rolledBack":true` in `hello`, once.
+
+### Making Release Images
+
+```sh
+scripts/release-images.sh v2.1.0   # dist/v2.1.0/: per board the USB image and the -ota.bin, and SHA256SUMS.txt
+```
+
+The version comes from `ossm/firmware/esp32s3/Cargo.toml`, the board name from the binary.
+OSSM Streaming Tools looks for `ossm-v<version>-<board>-ota.bin` and `SHA256SUMS.txt` in the
+latest release of this fork.
 
 ## Smooth Rendering
 

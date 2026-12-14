@@ -37,6 +37,20 @@ pub fn hello(info: &MachineInfo, control: bool) -> String {
         out.push('}');
     }
     out.push(']');
+    // What runs, and whether it can be updated over the network (see `update`)
+    if let Some(firmware) = crate::update::firmware() {
+        out.push_str(r#","firmware":{"version":"#);
+        push_json_string(&mut out, firmware.version);
+        out.push_str(r#","variant":"#);
+        push_json_string(&mut out, firmware.variant);
+        match crate::update::updater() {
+            Some(updater) => {
+                let _ = write!(out, r#","update":true,"capacity":{}"#, updater.capacity);
+            }
+            None => out.push_str(r#","update":false"#),
+        }
+        let _ = write!(out, r#","rolledBack":{}}}"#, firmware.rolled_back);
+    }
     // After a crash: the message and backtrace of the panic, see `status.lastReset`
     if let Some((message, backtrace)) = crate::diagnostics::last_reset().and_then(|last| last.panic) {
         out.push_str(r#","lastPanic":{"message":"#);
