@@ -68,7 +68,12 @@ Motors: 57AIM series (RS485/Modbus or step/dir).
 
 ## Installing The Firmware
 
-There are no pre-built binaries yet: build and flash from source.
+Download the pre-built image for your ESP32-S3 board from
+[OSSM Firmware v2.0.0](https://github.com/kinkyGameIndustry/ossm/releases/tag/v2.0.0).
+The [web flashing guide](docs/web-flashing.md) shows how to upload it over USB and
+configure Wi-Fi from Android or iPhone.
+
+### Build and flash from source
 
 1. Set up the tools once, see [Set up your environment](#set-up-your-environment).
 2. To enable Wi-Fi, create a local `.env` file next to the `justfile` before building.
