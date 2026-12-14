@@ -15,6 +15,11 @@ see [Control](#control).
 
 Supported on the ESP32-S3 firmware (`ossm-alt`, `waveshare`, `seeed-xiao`).
 
+## Installing a release image
+
+See the [web flashing and phone setup guide](web-flashing.md) for pre-built images,
+USB flashing and Improv via BLE on Android or iPhone.
+
 ## Building
 
 Enable the feature in a `.env` file in the repository root (it is git-ignored and `just` loads it):
