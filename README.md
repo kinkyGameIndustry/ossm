@@ -2,6 +2,102 @@
 
 An alternative firmware for OSSM written in rust.
 
+## OSSM Firmware v2.0.0
+
+This fork adds Wi-Fi, a built-in browser interface and an encrypted WebSocket to
+OSSM-rs. The release runs on the OSSM Alt Edition, Waveshare ESP32-S3-RS485-CAN and
+Seeed XIAO ESP32-S3 with an RS485 breakout. The release source and active firmware
+development are on the [firmware branch](https://github.com/kinkyGameIndustry/ossm/tree/feat/websocket-telemetry).
+
+### Install from your browser
+
+Download the `.bin` for your exact board from the
+[v2.0.0 release](https://github.com/kinkyGameIndustry/ossm/releases/tag/v2.0.0).
+Connect the controller with a USB data cable and open the
+[Espressif Web Flasher](https://espressif.github.io/esptool-js/index.html) in desktop Chrome
+or Edge. Click **Connect**, choose the controller's serial port and select the image
+at flash address `0x0`. Click **Program** and wait for it to finish. These full images
+replace saved Wi-Fi settings and the WebSocket key.
+
+The [installation guide](https://github.com/kinkyGameIndustry/ossm/blob/feat/websocket-telemetry/docs/web-flashing.md)
+lists the filenames, USB troubleshooting steps and phone setup instructions.
+
+### Wi-Fi and network fallback
+
+Once the OSSM joins your local network, open [ossm.local](http://ossm.local/) from a
+device on that network. If the name does not resolve, use the IP address from the
+serial log or M5 remote. If the saved network remains unreachable for 30 seconds,
+the firmware falls back to direct ESP-NOW on channel 1, enables Bluetooth setup
+and retries the saved network every two minutes while stationary.
+
+### Bluetooth Improv and Home Assistant
+
+Improv via BLE sends Wi-Fi credentials to a stationary OSSM while Bluetooth setup
+is available. On **Android**, open [Improv Wi-Fi](https://www.improv-wifi.com/) in
+Chrome, choose **Improv via BLE**, select the OSSM and enter your network details.
+On **iPhone**, open Home Assistant in the Companion app or Safari and find the
+discovered **Improv via BLE** device under **Settings → Devices & services**.
+Home Assistant's Bluetooth host or proxy needs to be within range of the OSSM.
+The Improv website's Bluetooth setup is unavailable in iPhone browsers.
+
+Improv transmits Wi-Fi credentials without BLE encryption. Use it in a trusted
+location or use the encrypted M5 provisioning method below. After successful
+Bluetooth setup, the OSSM saves the network and restarts once the motor is off.
+Booting with a working network leaves Bluetooth off to free memory and reduce
+radio contention. Open the viewer once the OSSM rejoins Wi-Fi.
+
+### Built-in web interface
+
+Enter the access key when prompted or scan the private M5 viewer QR code. **Live**
+shows the rod's position, recent motion, the expected pattern and machine status,
+including homing and faults. **Preview** simulates patterns in the browser.
+
+To move the machine, choose **Live → Control** and enter the six-digit control
+code. **Play**, **Pause** and **Stop** appear once the page shows **In control**.
+Pause preserves calibration. Stop disables the motor, so the next start homes
+again. The startup log prints the key and control code. The published firmware
+generates a fresh control code on each boot. Keep both credentials private.
+
+### Live mouse and touch movement
+
+While **In control**, grab the tip of the rod in the drawing and drag it
+horizontally with a mouse or finger. **This moves the physical machine.** The
+firmware updates the target during motion and keeps travel within the selected
+depth and stroke. At 70% depth and 30% stroke, the allowed range is 40–70%.
+Releasing sends the final target, which the rod can finish moving to and hold.
+The first move after power-up or Stop can start homing. Use **Pause** to interrupt
+movement or **Play** to return to a pattern.
+
+### Encrypted WebSocket and live telemetry
+
+Apps connect to `ws://ossm.local/ws` and authenticate with the access key before
+receiving encrypted motion samples at 100 Hz, pattern settings and machine status.
+To send commands such as `play`, `pause`, `stop` or `move`, also authenticate with
+the six-digit code. One client at a time holds control. If it disconnects or goes
+silent for two seconds, the firmware pauses motion and releases control.
+
+See the [protocol guide and client examples](https://github.com/kinkyGameIndustry/ossm/blob/feat/websocket-telemetry/docs/websocket-telemetry.md).
+
+### M5 remote and status LED
+
+The [compatible M5 remote](https://github.com/kinkyGameIndustry/OSSM-M5-Remote/tree/home-wifi-channel)
+can provision Wi-Fi over encrypted BLE, open the viewer from a QR code and read the
+machine's pattern list. For Wi-Fi setup, configure the network on the remote, select
+**WiFi** and press **Save** while Bluetooth setup is available on the stationary OSSM.
+The remote uses the router's channel for ESP-NOW when both devices are on Wi-Fi.
+
+On the OSSM Alt Edition, cyan LED signals show Wi-Fi joining or unavailable,
+white blips show when setup is available and a breathing LED indicates app control.
+The [firmware LED guide](https://github.com/kinkyGameIndustry/ossm/blob/feat/websocket-telemetry/README.md#status-led-colors)
+explains the signals.
+
+### Optional Tip Control companion app
+
+Tip Control runs on a separate computer. It connects through the firmware's
+WebSocket to map streaming tips to patterns, show an OBS overlay and grant
+temporary viewer control within performer-defined limits.
+[Tip Control setup guide](https://github.com/kinkyGameIndustry/ossm/blob/feat/websocket-telemetry/apps/ossm-tip-control/README.md)
+
 ## Quick Links
 
 - [Why](#why)
@@ -53,9 +149,7 @@ Motors:
 
 ## Installing firmware
 
-For now, firmware must be built and flashed manually from source. See [Set up your environment](#set-up-your-environment) for instructions.
-
-For the v1 release, pre-built binaries will be published on each tagged release. Longer term, a web flasher is planned so you can flash directly from your browser without any toolchain setup.
+For a pre-built release image on a supported ESP32-S3 board, see [Install from your browser](#install-from-your-browser). To build from this branch or target the original ESP32 Reference Board, see [Set up your environment](#set-up-your-environment).
 
 ## Status LED colors
 
