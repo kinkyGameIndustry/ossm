@@ -2,7 +2,7 @@
 
 An alternative firmware for OSSM written in rust.
 
-## OSSM Firmware v2.1.0
+## OSSM Firmware v2.2.0
 
 This fork adds Wi-Fi, a built-in browser interface and an encrypted WebSocket to
 OSSM-rs. The release runs on the OSSM Alt Edition, Waveshare ESP32-S3-RS485-CAN and
@@ -12,7 +12,7 @@ development are on the [firmware branch](https://github.com/kinkyGameIndustry/os
 ### Install from your browser
 
 Download the `.bin` for your exact board from the
-[v2.1.0 release](https://github.com/kinkyGameIndustry/ossm/releases/tag/v2.1.0)
+[v2.2.0 release](https://github.com/kinkyGameIndustry/ossm/releases/tag/v2.2.0)
 (not the `-ota.bin` files, which are for updates over Wi-Fi).
 Connect the controller with a USB data cable and open the
 [Espressif Web Flasher](https://espressif.github.io/esptool-js/index.html) in desktop Chrome
@@ -36,7 +36,7 @@ once. Use **Settings → OSSM firmware** in
 and WebSocket key. If an update does not start properly, the OSSM goes back to the previous
 firmware by itself.
 
-Coming from v2.0.0 or older: flash v2.1.0 over USB once. It brings a new partition table with
+Coming from v2.0.0 or older: flash v2.2.0 over USB once. It brings a new partition table with
 two firmware slots. See
 [firmware updates](https://github.com/kinkyGameIndustry/ossm/blob/feat/websocket-telemetry/docs/websocket-telemetry.md#firmware-updates).
 
@@ -73,8 +73,13 @@ including homing and faults. **Preview** simulates patterns in the browser.
 To move the machine, choose **Live → Control** and enter the six-digit control
 code. **Play**, **Pause** and **Stop** appear once the page shows **In control**.
 Pause preserves calibration. Stop disables the motor, so the next start homes
-again. The startup log prints the key and control code. The published firmware
-generates a fresh control code on each boot. Keep both credentials private.
+again. The startup log prints the key and control code. From v2.2.0 the OSSM makes its
+control code once and keeps it across restarts and updates; the app in control can change
+it, for example under **Settings → Control code** in
+[OSSM Streaming Tools](https://github.com/kinkyGameIndustry/ossmstreamingtools). Read both
+once in the serial log right after flashing, see the
+[installation guide](https://github.com/kinkyGameIndustry/ossm/blob/feat/websocket-telemetry/docs/web-flashing.md).
+Keep both credentials private.
 
 ![OSSM Live viewer with the rod, motion charts and Play, Pause and Stop controls](docs/images/websocket-telemetry/7-control.png)
 
