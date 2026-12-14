@@ -506,6 +506,18 @@ impl Platform for Esp32s3 {
         indicator::start(&self.spawner, self.indicator.take(), motion, patterns);
     }
 
+    /// Starts the network (`websocket` feature), so the fault shows in the
+    /// viewer and apps, and firmware updates still work: a motor without
+    /// power must not make the machine unreachable.
+    fn start_after_fault(&mut self, patterns: &'static PatternSender) {
+        #[cfg(feature = "websocket")]
+        if self.radio.is_some() && self.wifi.is_some() {
+            self.start_remotes(patterns, &MotionLimits::default());
+        }
+        #[cfg(not(feature = "websocket"))]
+        let _ = patterns;
+    }
+
     fn start_remotes(&mut self, patterns: &'static PatternSender, limits: &MotionLimits) {
         let (wifi, bt) = self.radio.take().expect("start_remotes runs once");
         #[cfg(feature = "websocket")]

@@ -23,6 +23,14 @@ pub fn emit_build_info() {
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_else(|| "unknown".into());
 
+    // Build again for another release id (release images are built from the
+    // same source as the test builds before them); naming any rerun reason
+    // turns off cargo's default of every package file, so name those too
+    println!("cargo:rerun-if-env-changed=OSSM_RELEASE_ID");
+    println!("cargo:rerun-if-changed=src");
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=Cargo.toml");
+
     let info = format!("{device}\0{commit}\0{release_id}\0{build_time}\0");
     fs::write(format!("{out_dir}/ossm_build_info.bin"), info.as_bytes()).unwrap();
 }
