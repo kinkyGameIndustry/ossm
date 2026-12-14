@@ -51,12 +51,19 @@ async def post_image(url, token: str, image: bytes) -> str:
     reader, writer = await asyncio.open_connection(url.hostname, url.port or 80)
     writer.write(f"POST /update?token={token} HTTP/1.1\r\nHost: {url.hostname}\r\n"
                  f"Content-Type: application/octet-stream\r\nContent-Length: {len(image)}\r\n\r\n".encode())
-    for start in range(0, len(image), 16384):
-        writer.write(image[start:start + 16384])
-        await writer.drain()
-        print(f"\r  {min(start + 16384, len(image)) * 100 // len(image)}%", end="", flush=True)
+    # An answer before the whole image is sent is a refusal: stop sending
+    first = asyncio.ensure_future(reader.read(1))
+    try:
+        for start in range(0, len(image), 16384):
+            if first.done():
+                break
+            writer.write(image[start:start + 16384])
+            await writer.drain()
+            print(f"\r  {min(start + 16384, len(image)) * 100 // len(image)}%", end="", flush=True)
+    except ConnectionError:
+        pass  # the answer may still be there
     print()
-    response = await reader.read()
+    response = await first + await reader.read()
     writer.close()
     body = response.decode(errors="replace").split("\r\n\r\n", 1)[-1]
     return body[body.find("{"):body.rfind("}") + 1] or body
@@ -140,7 +147,10 @@ async def main() -> None:
                 sys.exit(f"Update refused: {m['reason']}")
             print(f"Sending {len(image)} bytes...")
             result = await post_image(url, m["token"], image)
-            print(f"Machine answered: {result}. It restarts into the new firmware.")
+            if '"ok":true' in result:
+                print(f"Machine answered: {result}. It restarts into the new firmware.")
+            else:
+                sys.exit(f"Update refused: {result}")
             return
         elif m["type"] == "status":
             if args.update and not announced and m["control"] == "you" and m["motor"] == "disabled":

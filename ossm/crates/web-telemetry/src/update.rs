@@ -90,6 +90,8 @@ pub enum Refusal {
     TooLarge,
     /// The motor must be off first
     MotorOn,
+    /// The platform can not take an update now, e.g. `unconfirmed`
+    Platform(&'static str),
 }
 
 impl Refusal {
@@ -98,6 +100,7 @@ impl Refusal {
             Refusal::Unavailable => "unavailable",
             Refusal::TooLarge => "too_large",
             Refusal::MotorOn => "motor_on",
+            Refusal::Platform(reason) => reason,
         }
     }
 }
@@ -117,6 +120,9 @@ pub(crate) fn announce(
     if !motor_off {
         return Err(Refusal::MotorOn);
     }
+    // Ask the platform now, so a refusal comes before the upload (it is
+    // asked again when the upload starts)
+    (updater.begin)(size).map_err(Refusal::Platform)?;
     let mut token = [0u8; 16];
     random(&mut token);
     PENDING.lock(|cell| {
