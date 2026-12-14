@@ -2,7 +2,7 @@
 
 An alternative firmware for OSSM written in rust.
 
-## OSSM Firmware v2.0.0
+## OSSM Firmware v2.1.0
 
 This fork adds Wi-Fi, a built-in browser interface and an encrypted WebSocket to
 OSSM-rs. The release runs on the OSSM Alt Edition, Waveshare ESP32-S3-RS485-CAN and
@@ -12,7 +12,8 @@ development are on the [firmware branch](https://github.com/kinkyGameIndustry/os
 ### Install from your browser
 
 Download the `.bin` for your exact board from the
-[v2.0.0 release](https://github.com/kinkyGameIndustry/ossm/releases/tag/v2.0.0).
+[v2.1.0 release](https://github.com/kinkyGameIndustry/ossm/releases/tag/v2.1.0)
+(not the `-ota.bin` files, which are for updates over Wi-Fi).
 Connect the controller with a USB data cable and open the
 [Espressif Web Flasher](https://espressif.github.io/esptool-js/index.html) in desktop Chrome
 or Edge. Click **Connect**, choose the controller's serial port and select the image
@@ -25,6 +26,19 @@ lists the filenames, USB troubleshooting steps and phone setup instructions.
 ![Espressif Web Flasher with the Connect button in the Program section](docs/images/websocket-telemetry/espressif-web-flasher.png)
 
 *Espressif Web Flasher before connecting. Click **Connect** under **Program** to select the USB serial port.*
+
+### Updates over Wi-Fi
+
+From v2.1.0 the OSSM installs later releases over Wi-Fi, so the USB flash is needed only
+once. Use **Settings → OSSM firmware** in
+[OSSM Streaming Tools](https://github.com/kinkyGameIndustry/ossmstreamingtools), or
+`scripts/ossm-client.py --update` on the firmware branch. Updates keep your Wi-Fi settings
+and WebSocket key. If an update does not start properly, the OSSM goes back to the previous
+firmware by itself.
+
+Coming from v2.0.0 or older: flash v2.1.0 over USB once. It brings a new partition table with
+two firmware slots. See
+[firmware updates](https://github.com/kinkyGameIndustry/ossm/blob/feat/websocket-telemetry/docs/websocket-telemetry.md#firmware-updates).
 
 ### Wi-Fi and network fallback
 
