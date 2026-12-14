@@ -24,6 +24,8 @@ pub struct Telemetry {
     pub store: Option<crate::wifi_store::WifiStore>,
     /// The stored WebSocket access key
     pub key: Option<web_telemetry::AccessKey>,
+    /// The stored control code
+    pub code: Option<web_telemetry::ControlCode>,
     pub update_interval_secs: f64,
 }
 
@@ -85,6 +87,7 @@ pub fn start(
                 mode: telemetry.mode,
                 store: telemetry.store,
                 key: telemetry.key,
+                code: telemetry.code,
             },
             telemetry.motion,
             patterns,

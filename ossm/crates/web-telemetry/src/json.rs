@@ -37,6 +37,10 @@ pub fn hello(info: &MachineInfo, control: bool) -> String {
         out.push('}');
     }
     out.push(']');
+    // The controlling client can change the control code (`code` message)
+    if crate::control::code_changeable() {
+        out.push_str(r#","codeChange":true"#);
+    }
     // What runs, and whether it can be updated over the network (see `update`)
     if let Some(firmware) = crate::update::firmware() {
         out.push_str(r#","firmware":{"version":"#);

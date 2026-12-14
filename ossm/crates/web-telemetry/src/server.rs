@@ -26,7 +26,7 @@ use sha2::Sha256;
 use crate::control::{self, Command};
 use crate::secure::{self, Cipher, PROOF_LENGTH, SALT_LENGTH, TAG_LENGTH};
 use crate::update;
-use crate::{CONNECTIONS, ControlCode, HTTP_PORT, MAX_CLIENTS, MachineInfo, Security, json};
+use crate::{CONNECTIONS, HTTP_PORT, MAX_CLIENTS, MachineInfo, Security, json};
 
 struct Asset {
     path: &'static str,
@@ -90,7 +90,6 @@ type Replies = Channel<NoopRawMutex, Reply, 4>;
 /// One WebSocket connection, shared by its reader and writer
 struct Session {
     id: usize,
-    code: Option<ControlCode>,
     failures: Cell<u8>,
     /// Whether this connection controls the machine
     controlling: Cell<bool>,
@@ -293,7 +292,6 @@ async fn handle_connection(
         info!("Telemetry client connected ({:?})", socket.remote_endpoint());
         let session = Session {
             id,
-            code: security.control_code,
             failures: Cell::new(0),
             controlling: Cell::new(false),
             last_message: Cell::new(Instant::now()),
@@ -527,7 +525,7 @@ async fn run_websocket(
 
     // The first encrypted message: decrypting it proves the client talks to
     // the machine
-    let mut hello = json::hello(info, session.code.is_some()).into_bytes();
+    let mut hello = json::hello(info, control::code().is_some()).into_bytes();
     let len = hello.len();
     hello.resize(len + TAG_LENGTH, 0);
     send_sealed(&mut writer, &mut send, &mut hello, len).await?;
@@ -827,7 +825,7 @@ async fn handle_message(
     match command {
         Command::Ping => {}
         Command::Auth(code) => {
-            let Some(expected) = session.code else {
+            let Some(expected) = control::code() else {
                 reply(replies, r#"{"type":"auth","ok":false,"reason":"disabled"}"#);
                 return Ok(());
             };
@@ -858,6 +856,19 @@ async fn handle_message(
         Command::Move(_) if !session.controlling.get() => {}
         _ if !session.controlling.get() => {
             reply(replies, r#"{"type":"error","message":"not in control"}"#);
+        }
+        Command::SetCode(code) => {
+            // Storing the code pauses the motion core briefly
+            let moving = matches!(motion.state().phase, MotionPhase::Moving | MotionPhase::Stopping);
+            let result = if moving { Err("moving") } else { control::change_code(code) };
+            match result {
+                Ok(()) => reply_surely(replies, r#"{"type":"code","ok":true}"#).await,
+                Err(reason) => {
+                    let mut text: Reply = String::new();
+                    let _ = write!(text, r#"{{"type":"code","ok":false,"reason":"{}"}}"#, reason);
+                    reply_surely(replies, &text).await;
+                }
+            }
         }
         Command::Update { size, sha256 } => {
             let motor_off = motion.state().phase == MotionPhase::Disabled;

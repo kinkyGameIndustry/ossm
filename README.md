@@ -70,11 +70,11 @@ Motors: 57AIM series (RS485/Modbus or step/dir).
 ## Installing The Firmware
 
 Download the pre-built image for your ESP32-S3 board from
-[OSSM Firmware v2.1.0](https://github.com/kinkyGameIndustry/ossm/releases/tag/v2.1.0).
+[OSSM Firmware v2.2.0](https://github.com/kinkyGameIndustry/ossm/releases/tag/v2.2.0).
 The [web flashing guide](docs/web-flashing.md) shows how to upload it over USB and
 configure Wi-Fi from Android or iPhone.
 
-**Coming from v2.0.0 or older?** Flash v2.1.0 once over USB. It brings a new partition table with
+**Coming from v2.0.0 or older?** Flash v2.2.0 once over USB. It brings a new partition table with
 two firmware slots, which only a USB flash can write. After that,
 [updates go over WiFi](docs/websocket-telemetry.md#firmware-updates).
 
@@ -214,9 +214,10 @@ start homing. Check the travel path and settings before touching the drawing.
 | **Control code** | Only one WebSocket client can control the machine at a time. If it disconnects or stays silent for two seconds, the firmware pauses motion and releases control. |
 
 The serial startup log prints **WebSocket access key** and **Control code**. A compatible M5
-remote can also include both in its viewer QR code. The access key normally persists across
-boots. The six-digit code changes on restart unless the firmware was built with a fixed
-`OSSM_CONTROL_CODE`. After the automatic Wi-Fi setup restart, use the current code.
+remote can also include both in its viewer QR code. From v2.2.0 both stay the same across
+restarts and firmware updates, so you read them once, for example in the
+[web flasher's console](docs/web-flashing.md#read-the-access-key-and-control-code). An app in
+control can change the code.
 
 Keep the QR code, logs and keys private. The viewer remembers accepted credentials in the
 browser. Use a trusted local network because the viewer page itself loads over HTTP.

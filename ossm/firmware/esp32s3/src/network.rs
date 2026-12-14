@@ -129,6 +129,8 @@ pub struct Network {
     pub store: Option<WifiStore>,
     /// The stored WebSocket access key
     pub key: Option<web_telemetry::AccessKey>,
+    /// The stored control code
+    pub code: Option<web_telemetry::ControlCode>,
 }
 
 /// Bring up the network on the started WiFi and start the telemetry server.
@@ -154,6 +156,9 @@ pub fn start(
 
     let mut store = network.store;
     let key = access_key(network.key, store.as_mut(), &motion);
+    let code = control_code(network.code, store.as_mut(), &motion, &rng);
+    // For changing the code later (the store only knows where it writes)
+    critical_section::with(|cs| CODE_STORE.borrow(cs).set(store));
     let store = mk_static!(Option<WifiStore>, store);
 
     spawner.must_spawn(connection_task(
@@ -170,8 +175,7 @@ pub fn start(
     #[cfg(feature = "indicator-ws2812b")]
     spawner.must_spawn(led_hints_task(stack));
 
-    // New at every start; paired remotes read it over BLE (e.g. as a QR code)
-    let code = fixed_control_code().unwrap_or_else(|| control_code(&rng));
+    // Paired remotes read it over BLE (e.g. as a QR code)
     if let Ok(text) = core::str::from_utf8(&code) {
         provisioning::set_control_code(text);
     }
@@ -187,6 +191,7 @@ pub fn start(
         key,
         control_code: Some(code),
         random: fill_random,
+        change_code: Some(change_code),
     };
     web_telemetry::start(spawner, stack, motion, patterns, info, HOSTNAME, security);
 }
@@ -601,7 +606,53 @@ async fn net_task(mut runner: Runner<'static, WifiDevice<'static>>) {
     runner.run().await
 }
 
-/// A random 6 digit code that unlocks control over the WebSocket.
+/// Where a changed control code is stored, see [`change_code`]
+static CODE_STORE: critical_section::Mutex<core::cell::Cell<Option<WifiStore>>> =
+    critical_section::Mutex::new(core::cell::Cell::new(None));
+
+/// The control code: `OSSM_CONTROL_CODE` from the build, else the stored one,
+/// else a new random one that is stored. It stays the same across restarts
+/// and firmware updates, until a controlling client changes it.
+fn control_code(
+    stored: Option<web_telemetry::ControlCode>,
+    store: Option<&mut WifiStore>,
+    motion: &MotionObserver,
+    rng: &Rng,
+) -> web_telemetry::ControlCode {
+    if let Some(code) = fixed_control_code() {
+        return code;
+    }
+    if let Some(code) = stored {
+        return code;
+    }
+    let code = random_code(rng);
+    match store {
+        // Writing parks the motion core, see `WifiStore::save`
+        Some(store) if !is_moving(motion) => {
+            store.save_code(&code);
+        }
+        _ => warn!("Could not store the new control code, a new one is made at the next start"),
+    }
+    code
+}
+
+/// Stores a control code a controlling client chose (`web_telemetry`'s
+/// `code` message) and gives it to the Bluetooth service.
+fn change_code(code: &web_telemetry::ControlCode) -> Result<(), &'static str> {
+    if fixed_control_code().is_some() {
+        return Err("fixed");
+    }
+    let mut store = critical_section::with(|cs| CODE_STORE.borrow(cs).get()).ok_or("store_failed")?;
+    if !store.save_code(code) {
+        return Err("store_failed");
+    }
+    if let Ok(text) = core::str::from_utf8(code) {
+        provisioning::set_control_code(text);
+    }
+    info!("Control code changed by the controlling client");
+    Ok(())
+}
+
 /// A fixed control code from `OSSM_CONTROL_CODE` (6 digits) at build time,
 /// for machines whose serial log and Bluetooth are out of reach.
 fn fixed_control_code() -> Option<web_telemetry::ControlCode> {
@@ -615,7 +666,8 @@ fn fixed_control_code() -> Option<web_telemetry::ControlCode> {
     }
 }
 
-fn control_code(rng: &Rng) -> web_telemetry::ControlCode {
+/// A random 6 digit code that unlocks control over the WebSocket.
+fn random_code(rng: &Rng) -> web_telemetry::ControlCode {
     // Rejection sampling, so every code is equally likely
     let value = loop {
         let value = rng.random();

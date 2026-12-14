@@ -7,6 +7,7 @@ standard library: the encrypted handshake, the messages, and optionally control.
     python3 scripts/ossm-client.py ws://ossm.local/ws --key <access key>
     python3 scripts/ossm-client.py ws://ossm.local/ws --key <key> --code 123456 --play 0
     python3 scripts/ossm-client.py ws://ossm.local/ws --key <key> --code 123456 --update ossm-v2.1.0-waveshare-ota.bin
+    python3 scripts/ossm-client.py ws://ossm.local/ws --key <key> --code 123456 --new-code 271828
 
 Try it without a machine: `just telemetry-mock`, then use the key it prints.
 """
@@ -75,6 +76,8 @@ async def main() -> None:
     parser.add_argument("--key", required=True, help="the access key (43 characters)")
     parser.add_argument("--code", help="control code, to control the machine")
     parser.add_argument("--play", type=int, help="pattern to play (needs --code)")
+    parser.add_argument("--new-code", help="change the control code to these 6 digits (needs --code); "
+                        "the machine keeps it across restarts")
     parser.add_argument("--update", type=Path, help="install this firmware update image (...-ota.bin, needs --code); "
                         "stops the machine first")
     args = parser.parse_args()
@@ -136,12 +139,19 @@ async def main() -> None:
             print("In control" if m["ok"] else f"No control: {m.get('reason')}")
             if m["ok"]:
                 asyncio.ensure_future(heartbeat())
+                if args.new_code:
+                    send({"type": "code", "code": args.new_code})
                 if args.play is not None:
                     send({"type": "play", "pattern": args.play})
                 if args.update:
                     image = args.update.read_bytes()
                     # The motor must be off: stop, then announce once the status says so
                     send({"type": "stop"})
+        elif m["type"] == "code":
+            if not m["ok"]:
+                sys.exit(f"Code not changed: {m['reason']}")
+            print("Control code changed")
+            return
         elif m["type"] == "update":
             if not m["ok"]:
                 sys.exit(f"Update refused: {m['reason']}")

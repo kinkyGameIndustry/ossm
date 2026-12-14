@@ -1,5 +1,5 @@
-//! Persists the WiFi settings a remote sent and the WebSocket access key
-//! (`websocket` feature).
+//! Persists the WiFi settings a remote sent, the WebSocket access key and
+//! the control code (`websocket` feature).
 //!
 //! Two records in the last sector of the `nvs` partition. Nothing else uses
 //! that partition in this firmware.
@@ -31,6 +31,13 @@ const KEY_RECORD_OFFSET: u32 = 512;
 const KEY_CRC_OFFSET: usize = 5 + 32;
 const KEY_RECORD_SIZE: usize = KEY_CRC_OFFSET + 4;
 
+/// The control code record: magic, version, 6 ASCII digits, crc
+const CODE_MAGIC: [u8; 4] = *b"OSCC";
+const CODE_RECORD_OFFSET: u32 = 1024;
+const CODE_CRC_OFFSET: usize = 5 + 6;
+const CODE_RECORD_SIZE: usize = CODE_CRC_OFFSET + 4;
+
+#[derive(Clone, Copy)]
 pub struct WifiStore {
     offset: u32,
 }
@@ -85,6 +92,44 @@ impl WifiStore {
             return None;
         }
         record[5..KEY_CRC_OFFSET].try_into().ok()
+    }
+
+    /// The stored control code, if any. Same restriction as [`new`](Self::new).
+    pub fn load_code(&mut self) -> Option<[u8; 6]> {
+        let mut record = [0u8; CODE_RECORD_SIZE];
+        crate::flash::with(|flash| flash.read(self.offset + CODE_RECORD_OFFSET, &mut record))?.ok()?;
+        if record[..4] != CODE_MAGIC || record[4] != VERSION {
+            return None;
+        }
+        let crc = u32::from_le_bytes(record[CODE_CRC_OFFSET..].try_into().ok()?);
+        if crc != CRC.checksum(&record[..CODE_CRC_OFFSET]) {
+            warn!("Stored control code is corrupt");
+            return None;
+        }
+        let code: [u8; 6] = record[5..CODE_CRC_OFFSET].try_into().ok()?;
+        code.iter().all(u8::is_ascii_digit).then_some(code)
+    }
+
+    /// Store the control code. Same restriction as [`save`](Self::save).
+    pub fn save_code(&mut self, code: &[u8; 6]) -> bool {
+        let mut record = [0u8; CODE_RECORD_SIZE];
+        record[..4].copy_from_slice(&CODE_MAGIC);
+        record[4] = VERSION;
+        record[5..CODE_CRC_OFFSET].copy_from_slice(code);
+        let crc = CRC.checksum(&record[..CODE_CRC_OFFSET]);
+        record[CODE_CRC_OFFSET..].copy_from_slice(&crc.to_le_bytes());
+        let offset = self.offset + CODE_RECORD_OFFSET;
+        match crate::flash::with(|flash| flash.write(offset, &record)) {
+            Some(Ok(())) => {
+                info!("Stored the control code");
+                true
+            }
+            Some(Err(err)) => {
+                warn!("Could not store the control code: {:?}", err);
+                false
+            }
+            None => false,
+        }
     }
 
     /// Store the WebSocket access key. Same restriction as [`save`](Self::save).
