@@ -1,118 +1,261 @@
 <!doctype html>
-<html lang="en">
+<html lang="nl">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>OSSM Live</title>
-<link rel="icon" href="data:,">
 <style>
-:root{--bg:#f6f6f8;--card:#fff;--fg:#1d1b22;--dim:#6e6a78;--line:#e4e2ea;--grid:#eeedf2;--accent:#8b45d9;--accent-soft:#f1e8fc;--vel:#7fd3e6;--acc:#f7c97a;--ok:#2f9e60;--bad:#d64545;--rail:#c9ccd3;--rod:#9aa0aa;--body:#a855f7;--body2:#8b45d9;--track:#e6e3ec}
-:root[data-theme=dark]{--bg:#121116;--card:#1c1a22;--fg:#ecebf1;--dim:#9c97a8;--line:#2d2a35;--grid:#26232d;--accent:#b07cf0;--accent-soft:#2d2240;--rail:#4a4d55;--rod:#7d838d;--track:#2f2c37}
-@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#121116;--card:#1c1a22;--fg:#ecebf1;--dim:#9c97a8;--line:#2d2a35;--grid:#26232d;--accent:#b07cf0;--accent-soft:#2d2240;--rail:#4a4d55;--rod:#7d838d;--track:#2f2c37}}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif}
-button{font:inherit;color:inherit;cursor:pointer}
-nav{display:flex;align-items:center;gap:16px;height:48px;padding:0 16px;border-bottom:1px solid var(--line);background:var(--card)}
-.brand{font-weight:700;font-size:16px;white-space:nowrap}
-@media (max-width:480px){nav{gap:8px;padding:0 10px}.seg button{padding:5px 9px}.brand sup{display:none}.pill{font-size:11px;padding:3px 8px}.icon{width:28px;height:28px;flex:0 0 auto}}.brand sup{font-size:9px;color:var(--accent);margin-left:2px}
-.seg{display:flex;background:var(--track);border-radius:8px;padding:2px}
-.seg button{border:0;background:transparent;padding:5px 14px;border-radius:6px;color:var(--dim)}
-.seg button.on{background:var(--card);color:var(--fg);box-shadow:0 1px 2px #0002}
-.spacer{flex:1}
-.pill{font-size:12px;padding:4px 10px;border-radius:999px;background:var(--accent-soft);color:var(--dim);white-space:nowrap}
-.pill.on{color:var(--ok)}.pill.off{color:var(--bad)}
-button.pill{border:0;cursor:pointer;font:inherit;font-size:12px}
-button.pill.ctl{background:var(--accent);color:#fff}
-.btn.stop{border-color:var(--bad);color:var(--bad)}
-.icon{border:0;background:var(--accent-soft);color:var(--accent);width:32px;height:32px;border-radius:8px}
-.wrap{display:grid;grid-template-columns:1fr 300px;gap:12px;padding:12px;max-width:1400px;margin:0 auto}
-@media (max-width:860px){.wrap{grid-template-columns:1fr}}
-.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px}
-.main{display:flex;flex-direction:column;gap:12px;min-width:0}
-canvas{display:block;width:100%}
-#machine{height:230px}
-.row{display:flex;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap}
-.btn{border:1px solid var(--accent);color:var(--accent);background:transparent;border-radius:8px;padding:6px 12px}
-.btn:disabled{opacity:.4;cursor:default}
-.badge{font-size:12px;color:var(--dim)}
-.legend{display:flex;gap:14px;align-items:center;margin-bottom:6px;flex-wrap:wrap}
-.legend label{display:flex;gap:6px;align-items:center;color:var(--dim);cursor:pointer}
-.legend input{appearance:none;width:14px;height:14px;border-radius:3px;margin:0;border:2px solid var(--c);background:transparent}
-.legend input:checked{background:var(--c)}
-.legend input:checked+span{color:var(--fg);font-weight:600}
-.legend .title{font-weight:600;margin-right:auto}
-.chart{height:200px}
-aside h2{font-size:17px;margin:2px 0 12px}
-aside hr{border:0;border-top:1px solid var(--line);margin:12px 0}
-.field{margin-bottom:10px}
-.field .lbl{display:flex;justify-content:space-between;margin-bottom:4px}
-.field .lbl span:last-child{color:var(--dim);font-variant-numeric:tabular-nums}
-select{width:100%;padding:7px 8px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);font:inherit}
-input[type=range]{width:100%;accent-color:var(--accent)}
-select:disabled,input:disabled{opacity:.75}
-.seg.full{display:grid;grid-template-columns:1fr 1fr}
-.stats{display:grid;grid-template-columns:1fr auto;gap:4px 8px;font-size:12px}
-.stats span:nth-child(odd){color:var(--dim)}.stats span:nth-child(even){text-align:right;font-variant-numeric:tabular-nums}
-.note{font-size:12px;color:var(--dim);margin:0 0 12px}
-aside h2.sub{font-size:13px;margin:0 0 8px}
-.stats .good{color:var(--ok)}.stats .warn{color:var(--bad)}
-.wide{width:100%}
+body{margin:0;font:14px/1.35 var(--font-sans,system-ui),sans-serif;color:var(--foreground,#49475d)}
+button,input,select{font:inherit;color:inherit;touch-action:manipulation}
+button,select{cursor:pointer}
+button{border:none;background:none;display:flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:0 10px;font-weight:600;white-space:nowrap;border-radius:12px;transition:background .16s,opacity .16s,transform .15s}
+button:active{transform:scale(.97)}
+button:disabled{opacity:.52;cursor:default}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #679fff;outline-offset:1px}
+svg{display:block}
+.ico{width:20px;height:20px;flex-shrink:0;fill:none;stroke:currentColor;stroke-width:1.85;stroke-linecap:round;stroke-linejoin:round}
+[hidden]{display:none!important}
+main{width:100%;margin:auto}
+.device{margin:auto;position:relative;max-width:100%;width:100%;container:screen / size;color-scheme:dark;isolation:isolate;border-radius:30px;overflow:hidden;
+--surface:#121219;--panel:#1d1d28;--elev:#272735;--line:#313140;--soft:#383646;--ink:#f7f6fc;--quiet:#afadc2;--purple:#b99aff;--violet:#9d70ff;--green:#57dfae;--red:#ff6677;--tint:#29223e;--shadow:#09071140;
+background:var(--surface);color:var(--ink);box-shadow:0 0 0 1px #8c82ae40,0 6px 16px #10062618;font:15px/1.3 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;font-variant-numeric:tabular-nums;-webkit-tap-highlight-color:transparent}
+.device.light{color-scheme:light;--surface:#f6f6fb;--panel:white;--elev:#efedf8;--line:#e2dfee;--soft:#e1dfee;--ink:#1d1a2e;--quiet:#68637c;--purple:#6637cb;--violet:#8551f1;--green:#00865b;--red:#d8334d;--tint:#f0eafa;--shadow:#48357d14}
+.screen{height:100%;display:grid;grid-template-rows:48px 48px minmax(100px,1fr) 54px minmax(204px,36%) 56px 44px;gap:10px;padding:10px 16px 6px;overflow:auto;overscroll-behavior:contain}
+.top,.brand,.status,.titlebar,.row,.foot,.detail,.heading{display:flex;align-items:center}
+.top{gap:4px}.top .status{white-space:nowrap}
+.brand{font-size:21px;letter-spacing:-.9px;font-weight:820;gap:8px;margin-right:auto}
+.brand svg{width:32px;height:28px;color:var(--purple)}
+.status{font-size:12px;font-weight:600;gap:7px;line-height:1;color:var(--quiet);margin-right:8px}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--green);box-shadow:0 0 0 4px color-mix(in srgb,var(--green) 11%,transparent)}
+.square{width:44px;height:44px;padding:0;flex-shrink:0}
+.top .square:last-child,.titlebar .square:last-child{margin-right:-8px}
+.top .square,.foot button,.titlebar button{color:var(--quiet)}
+.tabs{display:flex;border-radius:15px;padding:2px;background:var(--panel);box-shadow:inset 0 0 0 1px var(--line);gap:3px}
+.tabs button{flex:1;color:var(--quiet);font-weight:650;font-size:15px}
+.tabs .ico{width:19px}
+.tabs [aria-pressed=true]{background:var(--purple);color:#1c103c}
+.light .tabs [aria-pressed=true],.light .primary{color:white}
+.visual{isolation:isolate;position:relative;display:grid;grid-template-rows:40px minmax(0,1fr) 29%;overflow:hidden;border-radius:20px;border:1px solid var(--line);background:radial-gradient(ellipse at 63% 45%,#9660ff1c,transparent 70%),var(--panel)}
+.visual:before{content:"";position:absolute;inset:0;z-index:-1;background-image:linear-gradient(to right,#998acf17 1px,transparent 1px),linear-gradient(to bottom,#998acf17 1px,transparent 1px);background-size:24px 24px;background-position:center;mask-image:linear-gradient(transparent,#000 38%,#000 85%,transparent)}
+.titlebar{padding:3px 14px 0;gap:9px;font-size:13px;font-weight:600}
+.titlebar .dot{margin-left:3px}
+.titlebar .time{font-size:12px;color:var(--quiet);margin-left:auto;font-weight:450}
+.titlebar button{margin-left:-5px}
+.titlebar .ico{width:17px}
+#assembly{width:100%;height:100%;min-height:0;user-select:none;overflow:visible}
+
+.plot{width:100%;height:100%;min-height:0;overflow:visible}
+.trace{stroke:var(--purple);stroke-width:2.1;stroke-linejoin:round;stroke-linecap:round;fill:none;vector-effect:non-scaling-stroke}
+.pick{display:flex;align-items:center;position:relative;border:1px solid var(--line);background:var(--panel);border-radius:15px;padding:0 14px;gap:11px}
+.pick .ico:first-child{color:var(--purple);width:23px;height:23px}
+.pick .ico:last-child{margin-left:auto}
+.pick strong{font-size:16px;letter-spacing:-.15px;font-weight:620;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pick span{color:var(--quiet);font-size:13px}
+.pick select{position:absolute;inset:0;opacity:0;width:100%;height:100%;font-size:16px}
+.pick:focus-within{outline:2px solid var(--purple)}
+.faders{background:var(--panel);border:1px solid var(--line);border-radius:19px;padding:5px 16px;display:grid;grid-template-rows:repeat(4,1fr);gap:0}
+.fader{position:relative;display:flex;align-items:start;flex-direction:column;justify-content:center;min-height:0;gap:0}
+.row{width:100%;font-size:14px;gap:8px;font-weight:530;line-height:20px;pointer-events:none}
+.row .ico{color:var(--quiet);width:17px;height:17px}
+output{color:var(--purple);font-size:14px;font-weight:670;margin-left:auto}
+.range{height:34px;width:100%;position:relative;display:flex;align-items:center}
+input[type=range]{appearance:none;display:block;margin:0;width:100%;height:44px;cursor:pointer;background:transparent;touch-action:none;--bar:linear-gradient(90deg,var(--soft) var(--from,0%),var(--violet) var(--from,0%) var(--to),var(--soft) var(--to))}
+input[type=range]::-webkit-slider-runnable-track{background:var(--bar);height:7px;border-radius:9px}
+input[type=range]::-moz-range-track{background:var(--bar);height:7px;border-radius:9px}
+input[type=range]::-webkit-slider-thumb{appearance:none;width:24px;height:24px;border:3px solid #faf9ff;background:#9964f7;border-radius:50%;margin-top:-8.5px;box-shadow:0 2px 6px #16102444}
+input[type=range]::-moz-range-thumb{width:18px;height:18px;border:3px solid #faf9ff;background:#9964f7;border-radius:50%;box-shadow:0 2px 6px #16102444}
+input:active::-webkit-slider-thumb{box-shadow:0 0 0 7px #b58aff36}
+.actions{display:grid;grid-template-columns:1.2fr 1fr;gap:10px}
+.actions button,.primary,.danger{font-size:16px;font-weight:700;border-radius:15px}
+.primary{background:var(--purple);color:#21133d}
+.danger{color:#fff;background:#d3314e}
+#stop{background:color-mix(in srgb,var(--red) 13%,var(--surface));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--red) 40%,transparent);color:var(--red)}
+.actions .ico{width:19px;height:19px}
+.foot{justify-content:space-between;margin:0 -6px}
+.foot button{font-size:13px;gap:7px;font-weight:530}
+.foot .ico{width:17px}
+.foot .arr{width:13px;margin-left:-4px}
+body{background:#121219}
+body:has(.light){background:#f6f6fb}
+.device{width:min(100%,1600px);height:100vh;height:100dvh;border-radius:0;box-shadow:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+.sheet{padding:0;background:var(--surface);color:var(--ink);border:1px solid var(--line);width:min(100%,500px);max-width:100%;margin:auto auto 0;border-radius:24px 24px 0 0;max-height:96dvh;padding-bottom:env(safe-area-inset-bottom)}
+.sheet[open]{display:flex;flex-direction:column}
+.sheet::backdrop{background:#06041096;backdrop-filter:blur(4px)}
+#sheetStop{margin:8px 18px;flex-shrink:0}
+.device{--accent:var(--purple);--dim:var(--quiet);--grid:var(--line);--fg:var(--ink);--vel:#4db8cb;--acc:#e9a23c}
+#ctrlBtn,.actions button:only-child,.actions #toggle:last-of-type{grid-column:1/-1}
+.actions:has(#stop[hidden]) #toggle{grid-column:1/-1}
+.status{margin-left:auto;font-size:12px}
+.status.on,.good{color:var(--green)}.warn,.off{color:var(--red)}
+.stats{display:grid;grid-template-columns:1fr minmax(0,1.4fr);font-size:13px;gap:12px 8px}
+.stats span:nth-child(odd){color:var(--quiet)}
+.stats span:nth-child(even){text-align:right;overflow-wrap:anywhere}
+#file{max-width:100%;display:block}
+#file::file-selector-button{height:44px;background:var(--elev);color:var(--ink);border-radius:10px;border:none;padding:0 10px}
+#download{color:var(--purple);padding:10px 0;display:block;overflow-wrap:anywhere}
+#release{margin:12px 0 0}
+#graphsPanel canvas{display:block;width:100%;height:175px}
+.series{display:flex;flex-wrap:wrap;justify-content:space-between;font-size:13px}
+.series label{display:flex;align-items:center;min-height:44px;gap:3px}
+.series input{width:18px;height:18px;accent-color:var(--purple)}
+#assembly{touch-action:auto;cursor:default}
+#assembly.manual{touch-action:none;cursor:grab}
+#assembly.manual:active{cursor:grabbing}
+.titlebar #state{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#graphs{margin-right:-8px}
+button,input,select{font-family:inherit}
+@media(min-width:611px){.sheet{margin:auto;border-radius:22px}}
+.heading{padding:10px 12px 9px 20px;justify-content:space-between;border-bottom:1px solid var(--line)}
+h2,h3,p{margin:0}
+h2{font-size:19px;letter-spacing:-.35px}
+h3{font-size:13px;font-weight:600;margin:18px 0 6px;color:var(--purple)}
+h3:first-child{margin-top:0}
+.inside{padding:18px 20px 24px;overflow:auto;overscroll-behavior:contain}
+.inside p{color:var(--quiet);font-size:14px;line-height:1.55;margin-bottom:14px}
+.detail{min-height:32px;font-size:13px;justify-content:space-between;gap:10px;color:var(--quiet)}
+.detail b{color:var(--ink);font-weight:550;text-align:right}
+.inside>button{width:100%;margin-top:10px;min-height:48px}
+.secondary{background:var(--elev)}
+.notice{background:var(--tint);padding:14px;border-radius:13px;margin:12px 0;font-size:14px;line-height:1.5}
+.notice b{color:var(--purple)}
+.inside .tabs button{padding:0 6px;font-size:13px}
+#bigGraph{height:170px;margin:18px 0;background:repeating-linear-gradient(0deg,var(--line) 0 1px,transparent 1px 34px),var(--panel);border-radius:12px;overflow:hidden}
+progress{width:100%;accent-color:var(--purple)}
+@container screen (height < 710px){
+.screen{grid-template-rows:44px 48px minmax(90px,1fr) 48px minmax(192px,35%) 50px 44px;padding:5px 12px 3px;gap:6px}
+.faders{padding:2px 14px}.range{height:28px}.row,output{font-size:13px}
+.visual{grid-template-rows:34px minmax(0,1fr) 27%}
+}
+@container screen (height < 600px) and (width <= 610px){
+.screen{grid-template-rows:44px 48px minmax(74px,1fr) 46px 184px 46px 44px;gap:4px;padding-block:2px}
+.visual{grid-template-rows:32px minmax(0,1fr) 25%}
+.titlebar{font-size:12px;padding-top:0}.range{height:25px}
+}
+@container screen (width <= 610px) or ((width <= 950px) and (height < 500px)){
+#assembly{--wide-rail:1}
+}
+@container screen (width < 355px){
+.pick span{display:none}.screen{padding-inline:9px}.foot button{font-size:12px}.brand{font-size:19px}.top{gap:0}.top .status{font-size:11px;margin-right:0}.faders{padding-inline:12px}
+}
+@container screen (width > 610px){
+.screen{grid-template-columns:minmax(0,1.22fr) minmax(277px,1fr);grid-template-rows:48px 54px 1fr 54px 44px;gap:12px 20px;padding:16px 22px}
+.top{grid-column:1/-1}.visual{grid-area:3/1/5/2;grid-template-rows:46px minmax(0,1fr) 35%}
+.tabs{grid-area:2/1/3/2}.pick{grid-area:2/2/3/3}.faders{grid-area:3/2/4/3}.actions{grid-area:4/2/5/3}.foot{grid-area:5/1/6/3}
+}
+@container screen (width > 900px){
+.screen{grid-template-columns:minmax(0,1fr) min(38cqw,456px)}
+}
+@container screen (width > 610px) and (height < 500px){
+.screen{grid-template-rows:44px 48px minmax(184px,1fr) 46px;gap:6px 16px;padding:4px 12px}
+.top{grid-column:1}.foot{grid-area:1/2/2/3}
+.faders{padding-block:0}.range{height:24px}
+}
+
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
 <body>
-<nav>
-  <span class="brand">ossm-rs<sup>LIVE</sup></span>
-  <div class="seg" id="modeSeg"><button data-v="live" class="on">Live</button><button data-v="preview">Preview</button></div>
-  <span class="spacer"></span>
-  <button class="pill" id="ctrlBtn" hidden title="Control the machine with the code from the remote">🔒 Control</button>
-  <button class="pill" id="keyBtn" title="Enter the machine's access key">🔑 Key</button>
-  <span class="pill off" id="conn">connecting…</span>
-  <button class="icon" id="theme" title="Toggle theme">◐</button>
-</nav>
-<div class="wrap">
-  <div class="main">
-    <div class="card">
-      <canvas id="machine"></canvas>
-      <div class="row">
-        <button class="btn" id="play" hidden>▷ Play</button>
-        <span id="ctrl" hidden><button class="btn" id="cPlayPause" disabled>▶ Play</button> <button class="btn stop" id="cStop">■ Stop</button></span>
-        <span class="badge" id="machineState"></span>
-        <span class="spacer"></span>
-        <span class="badge" id="readout"></span>
-      </div>
-    </div>
-    <div class="card" id="liveCard">
-      <div class="legend"><span class="title">Live</span><span class="badge">last 10 s</span></div>
-      <canvas class="chart" id="liveChart"></canvas>
-    </div>
-    <div class="card">
-      <div class="legend">
-        <span class="title" id="expTitle">Expected trajectory</span>
-        <label style="--c:var(--accent)"><input type="checkbox" data-s="p" checked><span>Position</span></label>
-        <label style="--c:var(--vel)"><input type="checkbox" data-s="v"><span>Velocity</span></label>
-        <label style="--c:var(--acc)"><input type="checkbox" data-s="a"><span>Acceleration</span></label>
-      </div>
-      <canvas class="chart" id="expChart"></canvas>
-    </div>
+<main>
+<section class="device" id="device" aria-label="OSSM">
+<div class="screen" id="screen">
+<header class="top">
+<div class="brand"><svg viewBox="0 0 36 28" aria-hidden="true"><path d="M3 16v-4m7 11V5m8 21V2m8 19V7m7 10v-6" fill="none" stroke="currentColor" stroke-width="4.5" stroke-linecap="round" transform="translate(2 0) skewX(-9)"/></svg>OSSM</div>
+<span class="status" id="conn">Verbinden…</span>
+<button class="square" id="theme" aria-label="Wissel kleurthema"></button>
+<button class="square" id="options" aria-label="Instellingen"></button>
+</header>
+<nav class="tabs" aria-label="Modus"><button id="live" aria-pressed="true"></button><button id="preview" aria-pressed="false"></button></nav>
+<section class="visual" aria-label="Beweging">
+<div class="titlebar"><i class="dot" id="dot"></i><span id="state">Wachten…</span><span class="time" id="period">Laatste 10 s</span><button class="square" id="graphs" aria-label="Grafiek vergroten"></button></div>
+<svg viewBox="0 0 350 108" id="assembly" role="img" aria-label="Zijaanzicht van de OSSM met bewegende stang">
+<defs>
+<linearGradient id="chrome" x2="0" y2="1"><stop stop-color="#727787"/><stop offset=".18" stop-color="#e3e6ee"/><stop offset=".36" stop-color="#fafaff"/><stop offset=".52" stop-color="#b5bfce"/><stop offset=".75" stop-color="#798295"/><stop offset="1" stop-color="#484e61"/></linearGradient>
+<linearGradient id="housing" x2=".15" y2="1"><stop stop-color="#e0cdff"/><stop offset=".055" stop-color="#b590ff"/><stop offset=".34" stop-color="#9260f4"/><stop offset=".83" stop-color="#7338cf"/><stop offset="1" stop-color="#46198b"/></linearGradient>
+<linearGradient id="rim" x2="0" y2="1"><stop stop-color="#c1a8ff"/><stop offset=".14" stop-color="#8350d6"/><stop offset=".9" stop-color="#401581"/><stop offset="1" stop-color="#240c56"/></linearGradient>
+<linearGradient id="rubber" x2="0" y2="1"><stop stop-color="#999aaf"/><stop offset=".12" stop-color="#515368"/><stop offset=".55" stop-color="#343446"/><stop offset=".86" stop-color="#202130"/><stop offset="1" stop-color="#0e0e19"/></linearGradient>
+<radialGradient id="shadow"><stop stop-color="#080611" stop-opacity=".46"/><stop offset="1" stop-color="#090611" stop-opacity="0"/></radialGradient>
+<pattern id="ticks" width="10" height="9" patternUnits="userSpaceOnUse"><path d="M0 0V6" stroke="var(--quiet)" stroke-width="1.5"/></pattern>
+<g id="bolt"><circle r="3.1" fill="#341862"/><circle r="2.1" fill="#c1b2dc"/><path d="M-1 0h2" stroke="#3b3650" stroke-width="1.1"/></g>
+</defs>
+<ellipse id="motorShadow" cx="273" cy="93" rx="72" ry="10" fill="url(#shadow)"/>
+<rect id="zone" x="80" y="12" width="100" height="70" rx="4" fill="var(--violet)" opacity=".12"/>
+<path id="limits" fill="none" stroke="var(--purple)" stroke-width="1.4" stroke-dasharray="3 4"/>
+<g id="ruler">
+<rect x="30" y="90" width="201" height="8" fill="url(#ticks)" opacity=".8"/>
+<path d="M30 90v9m50-9v9m50-9v9m50-9v9m50-9v9" stroke="var(--quiet)"/>
+</g>
+<path id="travel" stroke="var(--purple)" stroke-width="2.5" stroke-linecap="round"/>
+<g id="rod">
+<rect id="shaft" x="0" y="39" width="330" height="16" rx="3" fill="url(#chrome)"/>
+<path id="shine" d="M9 42h314" stroke="#fff" opacity=".8"/>
+<rect x="-4" y="31" width="17" height="32" rx="4" fill="url(#rubber)" stroke="#0f0d1d"/>
+<rect x="-15" y="23" width="17" height="48" rx="4" fill="url(#chrome)" stroke="#4d5061"/>
+<path d="M-12 25v44m4-44v44m4-44v44" stroke="#313346" stroke-width="2.5"/>
+<rect x="2" y="29" width="5" height="36" rx="2" fill="url(#housing)"/>
+<path d="M-11 13L-6 19L-1 13Z" fill="var(--purple)"/>
+</g>
+<g id="motor">
+<rect x="244" y="27" width="84" height="40" rx="6" fill="url(#rubber)"/>
+<rect x="249" y="21" width="13" height="52" rx="3" fill="url(#chrome)"/>
+<rect x="255" y="11" width="57" height="72" rx="10" fill="url(#rim)" stroke="#452378"/>
+<rect x="261" y="9" width="57" height="76" rx="10" fill="url(#housing)" stroke="#b48bff" stroke-width=".8"/>
+<rect x="309" y="14" width="13" height="66" rx="5" fill="url(#rim)"/>
+<rect x="271" y="5" width="40" height="84" rx="9" fill="url(#housing)" stroke="#ac7dff" stroke-width=".9"/>
+<path d="M277 8h26q5 0 5 5" stroke="white" opacity=".4" stroke-linecap="round" fill="none"/>
+<g stroke="#351967" stroke-width="3.6" stroke-linecap="round"><path d="M280 35v24m7-24v24m7-24v24m7-24v24"/></g>
+<g stroke="#e1caff" stroke-width=".8" opacity=".48"><path d="M282 35v24m7-24v24m7-24v24m7-24v24"/></g>
+<use href="#bolt" x="265" y="20"/><use href="#bolt" x="265" y="74"/><use href="#bolt" x="303" y="14"/><use href="#bolt" x="303" y="80"/>
+<rect x="278" y="16" width="10" height="4" rx="2" fill="#321e58"/><rect x="279" y="17" width="8" height="2" rx="1" fill="#45ffcb"/>
+</g>
+</svg>
+<canvas class="plot" id="plot" aria-label="Bewegingsgrafiek"></canvas>
+</section>
+<label class="pick" id="pick"><span>Patroon</span><strong id="patternName">Simple Stroke</strong><select id="pattern" aria-label="Patroon"></select></label>
+<div class="faders" id="faders"></div>
+<div class="actions">
+  <button id="ctrlBtn" class="primary">Bediening</button>
+  <button id="toggle" class="primary" hidden></button>
+  <button id="stop" hidden></button>
+</div>
+<footer class="foot"><button id="firmware"></button><button id="debug"></button></footer>
+</div>
+<dialog class="sheet" id="sheet" aria-labelledby="heading">
+ <div class="heading"><h2 id="heading"></h2><button class="square" id="close" aria-label="Sluiten"></button></div>
+ <div class="inside" id="optionsPanel" hidden>
+  <h3>Diepte en slaglengte</h3>
+  <div class="tabs" id="unitSeg"><button data-v="rel">Procent</button><button data-v="abs">Millimeter</button></div>
+  <h3>Bediening</h3>
+  <p id="modeNote"></p>
+  <button id="keyBtn" class="secondary">Toegangssleutel invoeren</button>
+  <button id="reset" class="secondary">Preview herstellen</button>
+  <h3>Patroon</h3><p id="patternDesc"></p>
+  <button class="secondary" data-panel="graphs">Bewegingsgrafiek</button>
+  <button class="secondary" data-panel="firmware">Firmware</button>
+  <button class="secondary" data-panel="debug">Debug</button>
+ </div>
+ <div class="inside" id="graphsPanel" hidden>
+  <div class="series">
+   <label><input type="checkbox" data-s="p" checked> Positie</label>
+   <label><input type="checkbox" data-s="v"> Snelheid</label>
+   <label><input type="checkbox" data-s="a"> Versnelling</label>
   </div>
-  <aside class="card">
-    <h2>Pattern Trajectory</h2>
-    <p class="note" id="modeNote"></p>
-    <div class="field"><div class="lbl"><span>Pattern</span><span></span></div><select id="pattern"></select></div>
-    <p class="note" id="patternDesc"></p>
-    <hr>
-    <div class="field"><div class="lbl"><span>Depth</span><span id="depthV"></span></div><input type="range" id="depth" min="0" max="100"></div>
-    <div class="field"><div class="lbl"><span>Stroke</span><span id="strokeV"></span></div><input type="range" id="stroke" min="0" max="100"></div>
-    <div class="field"><div class="lbl"><span>Velocity</span><span id="speedV"></span></div><input type="range" id="speed" min="0" max="100"></div>
-    <div class="field"><div class="lbl"><span>Sensation</span><span id="sensationV"></span></div><input type="range" id="sensation" min="-100" max="100"></div>
-    <hr>
-    <div class="field"><div class="lbl"><span>Units</span><span></span></div>
-      <div class="seg full" id="unitSeg"><button data-v="abs" class="on">mm</button><button data-v="rel">Relative</button></div></div>
-    <hr>
-    <div class="field"><div class="lbl"><span>Duration</span><span id="durationV"></span></div><input type="range" id="duration" min="2" max="60"></div>
-    <hr>
-    <h2 class="sub">Machine status</h2>
-    <div class="stats" id="status">
+  <div id="liveCard"><h3>Live · laatste 10 s</h3><canvas id="liveChart"></canvas></div>
+  <h3 id="expTitle">Verwacht traject</h3><canvas id="expChart"></canvas>
+ </div>
+ <div class="inside" id="debugPanel" hidden>
+  <h3>Beweging</h3>
+  <label class="row" for="duration">Duration <output id="durationV" for="duration"></output></label>
+  <input id="duration" type="range" min="2" max="60" value="20">
+  <div class="stats">
+      <span>Peak velocity</span><span id="stVel">–</span>
+      <span>Peak accel</span><span id="stAcc">–</span>
+      <span>Samples</span><span id="stN">–</span>
+      <span>Live samples/s</span><span id="stRate">–</span>
+      <span>Telemetry</span><span id="stFw">–</span>
+  </div>
+  <h3>Machine</h3>
+  <div class="stats">
       <span>Motor</span><span id="stMotor">–</span>
       <span>Calibration</span><span id="stHoming">–</span>
       <span>Fault</span><span id="stFault">–</span>
@@ -124,616 +267,22 @@ aside h2.sub{font-size:13px;margin:0 0 8px}
       <span id="lblPanic" hidden>Last crash</span><span id="stPanic" hidden style="overflow-wrap:anywhere"></span>
       <span>Connected apps</span><span id="stClients">–</span>
       <span>Connection</span><span id="stSecure">–</span>
-    </div>
-    <hr>
-    <div class="stats">
-      <span>Duration</span><span id="stDur">–</span>
-      <span>Peak velocity</span><span id="stVel">–</span>
-      <span>Peak accel</span><span id="stAcc">–</span>
-      <span>Samples</span><span id="stN">–</span>
-      <span>Live samples/s</span><span id="stRate">–</span>
-      <span>Telemetry</span><span id="stFw">–</span>
-    </div>
-    <hr>
-    <button class="btn wide" id="reset">↺ Reset Defaults</button>
-  </aside>
-</div>
-<script type="module">
-// The pattern engine compiled to WebAssembly (bindings/trajectory-recorder):
-// the same code that runs on the machine and in the web simulator.
-import initRecorder, { TrajectoryRecorder } from "./trajectory_recorder.js";
-// The encrypted session with the machine (see docs/websocket-telemetry.md, "Security")
-import { startSession, decodeKey } from "./ossm-secure.js";
-// ---- State ----
-// Settings in slider units: depth/stroke/speed in %, sensation -100..100
-const DEFAULTS = {pattern: 0, depth: 75, stroke: 50, speed: 75, sensation: 0, duration: 20};
-// Live playback runs this far behind the machine, to bridge WiFi jitter. It adapts to the
-// measured lateness of the samples, between these limits.
-const DELAY_MIN_MS = 60, DELAY_MAX_MS = 600;
-const LATE_WINDOW = 500;    // samples (5 s) for the lateness estimate
-const LIVE_WINDOW_S = 10;
-const $ = id => document.getElementById(id);
-const S = {
-  mode: "live", units: "abs", delay: 150, late: [], delayT: 0, series: {p: true, v: false, a: false},
-  preview: {...DEFAULTS}, device: null, duration: DEFAULTS.duration,
-  info: {minPosition: 10, maxPosition: 190, rateHz: 100, patterns: [{idx: 0, name: "Simple Stroke", description: ""}]},  live: [], offset: null, count: 0, rateT: performance.now(), connected: false,
-  expected: null, recorder: null, ws: null, control: false, code: null, lastPing: 0, authRetries: 0, notice: null, lastSet: 0, playing: false, playT: 0, lastFrame: performance.now(),
-};
-const span = () => S.info.maxPosition - S.info.minPosition;
-const settings = () => S.mode === "live" && S.device ? S.device : S.preview;
-try { const u = localStorage.getItem("ossm-units"); if (u === "abs" || u === "rel") S.units = u; } catch (e) {}
-
-// ---- Theme ----
-try { const t = localStorage.getItem("ossm-theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
-$("theme").onclick = () => {
-  const dark = getComputedStyle(document.documentElement).getPropertyValue("--bg").trim() === "#121116";
-  document.documentElement.dataset.theme = dark ? "light" : "dark";
-  try { localStorage.setItem("ossm-theme", document.documentElement.dataset.theme); } catch (e) {}
-};
-const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
-
-// ---- Simulation (firmware pattern code compiled to WebAssembly) ----
-async function loadSim() {
-  try {
-    await initRecorder();
-    S.recorder = new TrajectoryRecorder();
-    recompute(true);
-  } catch (e) {
-    console.error(e);
-    $("expTitle").textContent = "Expected trajectory (simulator unavailable)";
-  }
-}
-let lastKey = "";
-function recompute(force) {
-  if (!S.recorder) return;
-  const s = settings(), key = [s.pattern, s.depth, s.stroke, s.speed, s.sensation, S.duration].join();
-  if (key === lastKey && !force) return;
-  lastKey = key;
-  const dt = S.recorder.timestep_ms(), n = Math.round(S.duration * 1000 / dt);
-  const r = S.recorder.record(s.pattern, s.depth / 100, s.stroke / 100, s.speed / 100, s.sensation / 100, n);
-  // The recorder works in fractions of the machine range
-  const rp = r.position, rv = r.velocity, ra = r.acceleration, m = rp.length;
-  const e = {n: m, t: new Float32Array(m), p: new Float32Array(m), v: new Float32Array(m), a: new Float32Array(m), peakV: 0, peakA: 0};
-  for (let i = 0; i < m; i++) {
-    e.t[i] = i * dt; e.p[i] = S.info.minPosition + rp[i] * span(); e.v[i] = rv[i] * span(); e.a[i] = ra[i] * span();
-    e.peakV = Math.max(e.peakV, Math.abs(e.v[i])); e.peakA = Math.max(e.peakA, Math.abs(e.a[i]));
-  }
-  S.expected = e; S.playT = 0;
-  updateStats();
-}
-
-// ---- Units ----
-function fmtPos(p) { return S.units === "rel" ? ((p - S.info.minPosition) / span()).toFixed(3) : `${(p - S.info.minPosition).toFixed(1)} mm`; }
-function fmtRate(x, unit) { return S.units === "rel" ? `${(x / span()).toFixed(3)} /${unit}` : `${x.toFixed(0)} mm/${unit}`; }
-function updateStats() {
-  const e = S.expected; if (!e) return;
-  $("stDur").textContent = `${(e.n ? e.t[e.n - 1] / 1000 : 0).toFixed(3)}s`;
-  $("stVel").textContent = fmtRate(e.peakV, "s");
-  $("stAcc").textContent = fmtRate(e.peakA, "s²");
-  $("stN").textContent = e.n.toLocaleString();
-}
-
-// ---- Controls ----
-const SLIDERS = ["depth", "stroke", "speed", "sensation"];
-function playPauseAction() {
-  switch (S.device?.engine) {
-    case "idle":
-    case "ready":
-      return {type: "play", label: "▶ Play"};
-    case "playing":
-    case "manual":
-    case "homing":
-      return {type: "pause", label: "❚❚ Pause"};
-    case "paused":
-      return {type: "resume", label: "▶ Resume"};
-    default:
-      return null;
-  }
-}
-function renderPlayPause() {
-  const button = $("cPlayPause"), action = playPauseAction();
-  button.textContent = action?.label ?? "▶ Play";
-  button.disabled = !action;
-}
-function renderControls() {
-  const s = settings(), live = S.mode === "live";
-  const sel = $("pattern");
-  const options = S.info.patterns.map(p => `<option value="${p.idx}">${p.name}</option>`).join("");
-  if (sel.dataset.options !== options) { sel.innerHTML = options; sel.dataset.options = options; }
-  // While controlling, the pattern chosen for Play until the machine plays it
-  const pattern = live && S.control && S.selected != null ? S.selected : s.pattern;
-  sel.value = pattern;
-  const meta = S.info.patterns.find(p => p.idx === pattern);
-  $("patternDesc").textContent = meta ? meta.description : "";
-  for (const k of SLIDERS) $(k).value = s[k];
-  // In mm: depth from the start of the travel, the stroke limited to the depth (as in the
-  // pattern engine), the velocity as the limit the patterns move within
-  const abs = S.units === "abs", mm = pct => `${Math.round(pct / 100 * span())} mm`;
-  $("depthV").textContent = abs ? `${mm(s.depth)} · ${s.depth}%` : `${s.depth}%`;
-  $("strokeV").textContent = abs ? `${mm(Math.min(s.stroke, s.depth))} · ${s.stroke}%` : `${s.stroke}%`;
-  $("speedV").textContent = abs && S.info.maxVelocity
-    ? `≤ ${Math.round(s.speed / 100 * S.info.maxVelocity)} mm/s · ${s.speed}%` : `${s.speed}%`; $("sensationV").textContent = (s.sensation / 100).toFixed(2);
-  $("duration").value = S.duration; $("durationV").textContent = `${S.duration}s`;
-  for (const el of [sel, ...SLIDERS.map($)]) el.disabled = live && !S.control;
-  $("modeNote").textContent = live
-    ? (S.notice ? S.notice + " " : "") + (S.control ? "You control the machine: drag the tip of the rod to move it. It pauses when this page closes or loses the connection."
-      : S.device ? "Follows the machine. Change settings with your remote." : "Waiting for the machine…")
-    : "Try settings without changing the machine.";
-  $("ctrl").hidden = !(live && S.control);
-  renderPlayPause();
-  $("ctrlBtn").hidden = !S.info.control;
-  $("ctrlBtn").textContent = S.control ? "● In control" : "🔒 Control";
-  $("ctrlBtn").classList.toggle("ctl", S.control);
-  $("play").hidden = live; $("liveCard").hidden = !live;
-  $("reset").disabled = live;
-  $("expTitle").textContent = live ? "Expected trajectory for the current machine settings" : "Expected trajectory";
-}
-function setSeg(id, value) { for (const b of $(id).children) b.classList.toggle("on", b.dataset.v === value); }
-$("modeSeg").onclick = e => {
-  const v = e.target.dataset.v; if (!v) return;
-  if (v === "preview" && S.device) S.preview = {...S.device};
-  S.mode = v; S.playing = v === "preview"; S.playT = 0;
-  $("play").textContent = S.playing ? "❚❚ Pause" : "▷ Play";
-  setSeg("modeSeg", v); renderControls(); recompute(true);
-};
-$("unitSeg").onclick = e => {
-  const v = e.target.dataset.v; if (!v) return;
-  S.units = v; setSeg("unitSeg", v); updateStats(); renderControls();
-  try { localStorage.setItem("ossm-units", v); } catch (e) {}
-};
-$("pattern").onchange = e => {
-  const idx = +e.target.value;
-  if (S.mode === "live" && S.control && S.device) {
-    // Switches the running pattern; otherwise Play starts it
-    S.selected = idx;
-    if (S.device.engine === "playing" || S.device.engine === "paused") send({type: "play", pattern: idx});
-  } else {
-    S.preview.pattern = idx;
-  }
-  renderControls(); recompute();
-};
-for (const k of SLIDERS) $(k).oninput = e => {
-  const value = +e.target.value;
-  if (S.mode === "live" && S.control && S.device) {
-    S.device[k] = value;
-    sendSetting(k, value);
-  } else {
-    S.preview[k] = value;
-  }
-  renderControls(); recompute();
-};
-// ---- Control ----
-function send(message) {
-  if (S.ws && S.ws.readyState === 1 && S.session) S.ws.send(S.session.encrypt(JSON.stringify(message)));
-}
-const pendingSet = {};
-function sendSetting(k, value) {
-  pendingSet[k] = value / 100;
-  S.lastSet = Date.now();
-  // At most 10 updates per second
-  if (!S.setTimer) S.setTimer = setTimeout(() => {
-    send({type: "set", ...pendingSet});
-    for (const key in pendingSet) delete pendingSet[key];
-    S.setTimer = null;
-  }, 100);
-}
-// The machine stops if it does not hear from the controlling page for 2 s.
-// Browsers slow down timers in background tabs to once a minute, so the
-// heartbeat comes from a worker (not slowed down) and from incoming samples.
-const PING_MS = 500;
-let heartbeat = null;
-try {
-  heartbeat = new Worker(URL.createObjectURL(new Blob([`setInterval(() => postMessage(0), ${PING_MS})`])));
-  heartbeat.onmessage = () => ping();
-} catch (e) { setInterval(() => ping(), PING_MS); }
-function ping() {
-  if (!S.control || performance.now() - S.lastPing < PING_MS * 0.8) return;
-  S.lastPing = performance.now();
-  send({type: "ping"});
-}
-function setControl(on) {
-  S.control = on;
-  S.selected = null;
-  S.lastPing = 0;
-  if (on) ping();
-  renderControls();
-}
-function authenticate() { if (S.code && S.info.control) send({type: "auth", code: S.code}); }
-$("ctrlBtn").onclick = () => {
-  if (S.control) return;
-  const code = prompt("Control code (shown by the M5 remote's QR code):");
-  if (code) { S.code = code.trim(); authenticate(); }
-};
-$("cPlayPause").onclick = () => {
-  const action = playPauseAction();
-  if (S.mode !== "live" || !S.control || !action) return;
-  if (action.type === "play") send({type: "play", pattern: S.selected ?? settings().pattern});
-  else send({type: action.type});
-};
-$("cStop").onclick = () => send({type: "stop"});
-// A link from the remote's QR code carries the key and the code:
-// http://ossm.local/#key=<access key>&code=123456 (the part after # is never sent over the network)
-const hash = new URLSearchParams(location.hash.slice(1));
-if (hash.get("code")) S.code = hash.get("code");
-// Remembered once the machine accepted it, so a reload takes control again
-else { try { S.code = localStorage.getItem("ossm-code"); S.codeRemembered = !!S.code; } catch (e) {} }
-// Remembered once the machine accepted it
-S.keyText = hash.get("key") || "";
-if (!decodeKey(S.keyText)) { try { S.keyText = localStorage.getItem("ossm-key") || ""; } catch (e) {} }
-S.key = decodeKey(S.keyText);
-if (location.hash) history.replaceState(null, "", location.pathname);
-function askKey(reason) {
-  const text = prompt(`${reason}\n\nAccess key (43 characters; the M5 remote's viewer QR code contains it, and the machine logs it at start):`);
-  const key = text && decodeKey(text);
-  if (!key) return false;
-  S.key = key; S.keyText = text.trim();
-  return true;
-}
-$("keyBtn").onclick = () => { if (askKey("Connect with another key.") && S.ws) S.ws.close(); };
-$("duration").oninput = e => { S.duration = +e.target.value; renderControls(); recompute(); };
-$("reset").onclick = () => { S.preview = {...DEFAULTS}; S.duration = DEFAULTS.duration; renderControls(); recompute(); };
-$("play").onclick = () => {
-  S.playing = !S.playing;
-  $("play").textContent = S.playing ? "❚❚ Pause" : "▷ Play";
-};
-for (const cb of document.querySelectorAll("[data-s]")) cb.onchange = () => { S.series[cb.dataset.s] = cb.checked; };
-
-// ---- WebSocket ----
-function setConn(text, on) { $("conn").textContent = text; $("conn").className = on ? "pill on" : "pill off"; }
-function connect() {
-  const ws = new WebSocket(`ws://${location.host}/ws`);
-  ws.binaryType = "arraybuffer";
-  S.ws = ws; S.session = null;
-  ws.onopen = () => setConn("● securing…", false);
-  ws.onclose = ev => {
-    S.connected = false; S.offset = null; S.live = []; S.late = []; S.session = null; S.status = null;
-    if (S.control) setControl(false);
-    renderStatus();
-    if (ev.code === 4001) { try { if (localStorage.getItem("ossm-key") === S.keyText) localStorage.removeItem("ossm-key"); } catch (e) {} }
-    if (ev.code === 4001 && !askKey("This key does not fit the machine.")) {
-      setConn("● wrong key", false);
-      return; // reconnects after a new key via 🔑
-    }
-    setConn("● disconnected", false);
-    setTimeout(connect, 1000);
-  };
-  ws.onmessage = ev => {
-    if (typeof ev.data === "string") {
-      // Only the handshake is plain text: the machine sends a salt, the page proves it knows the key
-      const m = JSON.parse(ev.data);
-      if (m.type !== "handshake" || !m.salt) return;
-      if (!S.key && !askKey("The machine needs its access key.")) { setConn("● no key", false); ws.onclose = null; ws.close(); return; }
-      S.session = startSession(S.key, m);
-      ws.send(S.session.reply);
-      return;
-    }
-    const text = S.session && S.session.decrypt(ev.data);
-    if (text === null || text === undefined) { ws.close(); return; } // not from the machine
-    handle(JSON.parse(text));
-  };
-}
-function handle(m) {
-    if (m.type === "hello") {
-      S.connected = true; setConn("● connected", true);
-      try { localStorage.setItem("ossm-key", S.keyText); } catch (e) {}
-      S.info = m; $("stFw").textContent = `protocol ${m.protocol}`; renderControls(); recompute(true);
-      S.authRetries = 3; authenticate();
-    } else if (m.type === "auth") {
-      if (m.ok) {
-        setControl(true);
-        try { localStorage.setItem("ossm-code", S.code); } catch (e) {}
-      } else if (m.reason === "busy" && S.authRetries > 0) {
-        // After a reconnect the old connection holds control until the machine notices it is gone (2 s)
-        S.authRetries--;
-        setTimeout(authenticate, 1500);
-      } else {
-        const quiet = S.codeRemembered && m.reason !== "code";
-        if (m.reason === "code") { try { localStorage.removeItem("ossm-code"); } catch (e) {} }
-        S.code = null; S.codeRemembered = false; setControl(false);
-        // A remembered code that meets another controlling page just leaves this one watching
-        if (!quiet) alert({code: "Wrong control code.", busy: "Another page controls the machine.", disabled: "Control is disabled."}[m.reason] || "Control refused.");
-      }
-    } else if (m.type === "control" && m.state === "lost") {
-      // The machine stopped: take control back so the buttons stay, but do not restart it
-      setControl(false);
-      S.notice = `Paused at ${new Date().toLocaleTimeString()}: the machine did not hear from this page for 2 s. Press Resume to continue.`;
-      renderControls();
-      S.authRetries = 3; authenticate();
-    } else if (m.type === "error") {
-      console.warn("OSSM:", m.message);
-    } else if (m.type === "status") {
-      S.status = m;
-      // Homing measured the rail: its usable range replaces the one from hello
-      if (m.maxPosition > m.minPosition && (m.minPosition !== S.info.minPosition || m.maxPosition !== S.info.maxPosition)) {
-        S.info.minPosition = m.minPosition; S.info.maxPosition = m.maxPosition;
-        renderControls(); recompute(true);
-      }
-      renderStatus();
-    } else if (m.type === "motion") {
-      ping();
-      const now = performance.now(), dev = m.t / 1000;
-      S.offset = S.offset === null ? now - dev : Math.min(S.offset + 0.001, now - dev);
-      S.live.push({t: dev, p: m.position, v: m.velocity, a: m.acceleration});
-      S.late.push(now - S.offset - dev);
-      if (S.late.length > LATE_WINDOW) S.late.shift();
-      while (S.live.length && S.live[0].t < dev - (LIVE_WINDOW_S + 1) * 1000) S.live.shift();
-      S.count++;
-      S.lastMotion = m;
-    } else if (m.type === "state") {
-      const pct = x => Math.round(x * 100);
-      S.device = {
-        // Keep showing the last pattern while the engine is idle
-        pattern: m.pattern ?? (S.device ? S.device.pattern : 0),
-        depth: pct(m.depth), stroke: pct(m.stroke), speed: pct(m.speed), sensation: pct(m.sensation),
-        engine: m.engine,
-      };
-      if ((m.engine === "playing" || m.engine === "paused") && m.pattern === S.selected) S.selected = null;
-      if (m.engine !== "manual" && m.engine !== "homing" && !S.dragging) S.target = null;
-      // The machine runs again: the note about why it stopped is old news
-      if (S.notice && ["homing", "playing", "manual"].includes(m.engine)) { S.notice = null; renderControls(); }
-      // While controlling, keep what was just set until the machine confirms it
-      if (S.control && Date.now() - S.lastSet < 500) {
-        renderPlayPause();
-        return;
-      }
-      if (S.mode === "live") { renderControls(); recompute(); }
-    }
-}
-const MOTOR = {disabled: "Off", enabled: "On", ready: "Ready", moving: "Moving", stopping: "Stopping", paused: "Paused"};
-const HOMING = {not_homed: "Not calibrated", homing: "Calibrating…", homed: "Calibrated", failed: "Calibration failed"};
-const FAULT = {motor_unresponsive: "Motor does not respond", motor_power_cycle: "Power cycle the motor", board_setup: "Board setup failed"};
-function renderStatus() {
-  const m = S.status, set = (id, text, cls = "") => { $(id).textContent = text; $(id).className = cls; };
-  if (!m) {
-    for (const id of ["stMotor", "stHoming", "stFault", "stTorque", "stPos", "stUptime", "stReset", "stHeap", "stClients"]) set(id, "–");
-    set("stSecure", S.session ? "securing…" : "–");
-    return;
-  }
-  set("stMotor", MOTOR[m.motor] || m.motor);
-  const homing = HOMING[m.homing] || m.homing;
-  set("stHoming", m.homing === "homed" && m.homingMs ? `${homing} (${(m.homingMs / 1000).toFixed(1)} s)` : homing,
-    m.homing === "homed" ? "good" : m.homing === "failed" ? "warn" : "");
-  set("stFault", m.fault ? (FAULT[m.fault] || m.fault) : "None", m.fault ? "warn" : "good");
-  set("stTorque", `${Math.round(m.torque * 100)}%`);
-  const lm = S.lastMotion;
-  set("stPos", lm ? `${(lm.position - S.info.minPosition).toFixed(1)} mm` : "–");
-  const duration = s => s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor(s / 60) % 60} min` : `${Math.floor(s / 60)} min ${s % 60} s`;
-  set("stUptime", duration(m.uptime));
-  // Why the machine restarted last time; after a crash also how long it ran and how low memory got
-  const r = m.lastReset, crashed = r && ["panic", "watchdog", "brownout", "glitch"].includes(r.reason);
-  set("stReset", r ? r.reason + (r.uptime != null ? ` after ${duration(r.uptime)}` : "") + (crashed && r.heapMin != null ? ` · ${(r.heapMin / 1024).toFixed(1)} KB free at least` : "") : "–", crashed ? "warn" : "");
-  // The message of the panic that caused the last restart; the backtrace decodes with the firmware ELF
-  const p = S.info.lastPanic;
-  $("lblPanic").hidden = $("stPanic").hidden = !p;
-  if (p) { set("stPanic", p.message, "warn"); $("stPanic").title = `Backtrace: ${p.backtrace.join(" ")}`; }
-  set("stHeap", m.heapFree != null ? `${(m.heapFree / 1024).toFixed(1)} KB · lowest ${(m.heapMin / 1024).toFixed(1)} KB` : "–", m.heapMin != null && m.heapMin < 16384 ? "warn" : "");
-  set("stClients", `${m.clients}${m.control === "other" ? " · another app controls" : ""}`);
-  set("stSecure", "🔒 encrypted", "good");
-}
-setInterval(() => { if (S.status) renderStatus(); }, 250);
-
-// ---- Drawing helpers ----
-function fit(c) {
-  const r = c.getBoundingClientRect(), d = devicePixelRatio || 1;
-  if (c.width !== Math.round(r.width * d) || c.height !== Math.round(r.height * d)) {
-    c.width = Math.round(r.width * d); c.height = Math.round(r.height * d);
-  }
-  const ctx = c.getContext("2d"); ctx.setTransform(d, 0, 0, d, 0, 0); ctx.clearRect(0, 0, r.width, r.height);
-  return [ctx, r.width, r.height];
-}
-function interp(t, ts, key, n) {
-  // binary search in typed or object arrays
-  let lo = 0, hi = n - 1;
-  if (t <= ts(0)) return key(0);
-  if (t >= ts(hi)) return key(hi);
-  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (ts(mid) <= t) lo = mid; else hi = mid; }
-  const k = (t - ts(lo)) / (ts(hi) - ts(lo) || 1);
-  return key(lo) + (key(hi) - key(lo)) * k;
-}
-
-/** Chart in the style of the web simulator. pts(i) -> {t (ms), p, v, a} */
-function drawChart(canvas, n, pts, t0, t1, labelOffset, cursor) {
-  const [ctx, w, h] = fit(canvas);
-  const L = 44, R = 10, T = 8, B = 22, pw = w - L - R, ph = h - T - B;
-  const X = t => L + (t - t0) / (t1 - t0) * pw;
-  ctx.font = "11px system-ui"; ctx.fillStyle = css("--dim"); ctx.strokeStyle = css("--grid"); ctx.lineWidth = 1;
-  // Y grid (position)
-  const rel = S.units === "rel", top = rel ? 1 : span(), step = rel ? 0.2 : (span() > 120 ? 40 : 20);
-  ctx.textAlign = "right"; ctx.textBaseline = "middle";
-  for (let y = 0; y <= top + 1e-9; y += step) {
-    const py = T + ph - y / top * ph;
-    ctx.beginPath(); ctx.moveTo(L, py); ctx.lineTo(L + pw, py); ctx.stroke();
-    ctx.fillText(rel ? y.toFixed(1) : y.toFixed(0), L - 6, py);
-  }
-  // X grid
-  const dur = (t1 - t0) / 1000, xs = dur <= 6 ? 1 : dur <= 12 ? 2 : dur <= 30 ? 5 : 10;
-  ctx.textAlign = "center"; ctx.textBaseline = "top";
-  for (let s = Math.ceil((t0 / 1000 - labelOffset) / xs) * xs; s <= (t1 / 1000 - labelOffset) + 1e-9; s += xs) {
-    const px = X((s + labelOffset) * 1000);
-    ctx.beginPath(); ctx.moveTo(px, T); ctx.lineTo(px, T + ph); ctx.stroke();
-    ctx.fillText(`${Math.round(s)}s`, px, T + ph + 5);
-  }
-  ctx.save(); ctx.translate(11, T + ph / 2); ctx.rotate(-Math.PI / 2); ctx.textAlign = "center"; ctx.textBaseline = "middle";
-  ctx.fillText(rel ? "Position" : "Position (mm)", 0, 0); ctx.restore();
-  if (n < 2) return;
-  // Series: position on its own axis, velocity/acceleration scaled to their peak
-  let peakV = 1e-9, peakA = 1e-9;
-  for (let i = 0; i < n; i++) { const q = pts(i); peakV = Math.max(peakV, Math.abs(q.v)); peakA = Math.max(peakA, Math.abs(q.a)); }
-  const Y = {
-    p: q => T + ph - (q.p - S.info.minPosition) / span() * ph,
-    v: q => T + ph / 2 - q.v / peakV * ph / 2,
-    a: q => T + ph / 2 - q.a / peakA * ph / 2,
-  };
-  ctx.save(); ctx.beginPath(); ctx.rect(L, T, pw, ph); ctx.clip();
-  for (const [k, color, lw, alpha] of [["a", "--acc", 1, .8], ["v", "--vel", 1, .9], ["p", "--accent", 2, 1]]) {
-    if (!S.series[k]) continue;
-    ctx.strokeStyle = css(color); ctx.lineWidth = lw; ctx.globalAlpha = alpha; ctx.beginPath();
-    for (let i = 0; i < n; i++) { const q = pts(i), x = X(q.t), y = Y[k](q); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
-    ctx.stroke();
-  }
-  ctx.globalAlpha = 1;
-  if (cursor !== undefined) {
-    ctx.strokeStyle = css("--fg"); ctx.globalAlpha = .35; ctx.setLineDash([4, 4]);
-    ctx.beginPath(); ctx.moveTo(X(cursor), T); ctx.lineTo(X(cursor), T + ph); ctx.stroke();
-  }
-  ctx.restore();
-}
-
-/** Side view of the machine. pos in mm (absolute), zone = [from, to] in mm */
-function drawMachine(pos, zone) {
-  const [ctx, w, h] = fit($("machine"));
-  const cy = h * 0.5, bodyW = Math.min(150, w * 0.22), bodyH = 110;
-  const bodyX = w - bodyW - 30, railL = 40, railR = bodyX;
-  const scale = (railR - railL - 50) / span();           // px per mm
-  const tipX = railR - 30 - (pos - S.info.minPosition) * scale;
-  S.geom = {railR, scale, cy, tipX};
-  // stroke zone on the travel path
-  if (zone) {
-    const z0 = railR - 30 - (zone[0] - S.info.minPosition) * scale, z1 = railR - 30 - (zone[1] - S.info.minPosition) * scale;
-    ctx.fillStyle = css("--accent-soft"); ctx.fillRect(Math.min(z0, z1), cy - 34, Math.abs(z1 - z0), 68);
-  }
-  // scale ticks
-  ctx.strokeStyle = css("--grid"); ctx.fillStyle = css("--dim"); ctx.font = "11px system-ui"; ctx.textAlign = "center";
-  const rel = S.units === "rel", tick = rel ? span() / 10 : 10;
-  for (let i = 0; i * tick <= span() + 1e-9; i++) {
-    const x = railR - 30 - i * tick * scale;
-    ctx.beginPath(); ctx.moveTo(x, cy + 40); ctx.lineTo(x, cy + (i % 2 ? 44 : 48)); ctx.stroke();
-    if (i % (rel ? 2 : 4) === 0) ctx.fillText(rel ? (i / 10).toFixed(1) : `${i * tick} mm`, x, cy + 60);
-  }
-  // rod (slides through the head)
-  const rodLen = span() * scale + bodyW + 40;
-  const grad = ctx.createLinearGradient(0, cy - 7, 0, cy + 7);
-  grad.addColorStop(0, css("--rail")); grad.addColorStop(.5, css("--rod")); grad.addColorStop(1, css("--rail"));
-  ctx.fillStyle = grad; ctx.fillRect(tipX, cy - 7, rodLen, 14);
-  // tip / mount
-  ctx.fillStyle = css("--rod");
-  ctx.beginPath(); ctx.roundRect(tipX - 22, cy - 24, 24, 48, 6); ctx.fill();
-  ctx.fillStyle = css("--rail");
-  for (let i = 0; i < 5; i++) ctx.fillRect(tipX - 20 + i * 4, cy - 24, 2, 48);
-  // head
-  const bg = ctx.createLinearGradient(bodyX, cy - bodyH / 2, bodyX + bodyW, cy + bodyH / 2);
-  bg.addColorStop(0, css("--body")); bg.addColorStop(1, css("--body2"));
-  ctx.fillStyle = bg;
-  ctx.beginPath(); ctx.roundRect(bodyX, cy - bodyH / 2, bodyW * .55, bodyH, 10); ctx.fill();
-  ctx.beginPath(); ctx.roundRect(bodyX + bodyW * .45, cy - bodyH / 2 - 8, bodyW * .55, bodyH + 16, 26); ctx.fill();
-  ctx.fillStyle = "#ffffff55";
-  for (let i = 0; i < 4; i++) ctx.fillRect(bodyX + bodyW * .62 + i * 9, cy - 20, 4, 40);
-  // tip marker + value
-  ctx.fillStyle = css("--fg"); ctx.textAlign = "center"; ctx.font = "600 12px system-ui";
-  ctx.fillText(fmtPos(pos), tipX - 10, cy - 34);
-  // manual target while dragging or until the machine leaves manual control
-  if (S.target != null) {
-    const x = railR - 30 - (S.target - S.info.minPosition) * scale - 10;
-    ctx.strokeStyle = css("--accent"); ctx.lineWidth = 2; ctx.setLineDash([5, 4]);
-    ctx.beginPath(); ctx.moveTo(x, cy - 30); ctx.lineTo(x, cy + 30); ctx.stroke(); ctx.setLineDash([]);
-    ctx.fillStyle = css("--accent"); ctx.fillText(fmtPos(S.target), x, cy + 82);
-  }
-}
-
-// ---- Manual control: drag the tip of the rod ----
-const machineCanvas = $("machine");
-machineCanvas.style.touchAction = "none";
-const canDrag = () => S.mode === "live" && S.control && S.status && !S.status.fault;
-function pointerAt(ev) {
-  const r = machineCanvas.getBoundingClientRect();
-  return [ev.clientX - r.left, ev.clientY - r.top];
-}
-function nearTip(ev) {
-  if (!S.geom) return false;
-  const [x, y] = pointerAt(ev);
-  return Math.abs(x - (S.geom.tipX - 10)) < 40 && Math.abs(y - S.geom.cy) < 50;
-}
-function positionAt(ev) {
-  const [x] = pointerAt(ev), g = S.geom;
-  const p = S.info.minPosition + (g.railR - 30 - (x + 10)) / g.scale;
-  return Math.min(S.info.maxPosition, Math.max(S.info.minPosition, p));
-}
-let moveTimer = null;
-function sendMove(now) {
-  const go = () => { moveTimer = null; if (S.target != null) send({type: "move", position: (S.target - S.info.minPosition) / span()}); };
-  if (now) { clearTimeout(moveTimer); go(); }
-  else if (!moveTimer) moveTimer = setTimeout(go, 50); // at most 20 per second
-}
-machineCanvas.onpointerdown = ev => {
-  if (!canDrag() || !nearTip(ev)) return;
-  S.dragging = true; machineCanvas.setPointerCapture(ev.pointerId); machineCanvas.style.cursor = "grabbing";
-  S.target = positionAt(ev); sendMove(); ev.preventDefault();
-};
-machineCanvas.onpointermove = ev => {
-  if (S.dragging) { S.target = positionAt(ev); sendMove(); }
-  else machineCanvas.style.cursor = canDrag() && nearTip(ev) ? "grab" : "";
-};
-machineCanvas.onpointerup = machineCanvas.onpointercancel = () => {
-  if (!S.dragging) return;
-  S.dragging = false; machineCanvas.style.cursor = "grab";
-  sendMove(true); // the final position, without waiting
-};
-
-// Same as pattern-engine (pattern.rs): the shallowest point is depth − stroke,
-// with the stroke limited to the depth
-function zoneOf(s) {
-  if (!s) return null;
-  const depth = s.depth / 100, stroke = Math.min(s.stroke / 100, depth);
-  return [S.info.minPosition + (depth - stroke) * span(), S.info.minPosition + depth * span()];
-}
-
-// ---- Main loop ----
-// Plays the live samples late enough that nearly all of them have arrived: the 99th
-// percentile of the recent lateness plus a margin. The delay grows quickly and shrinks
-// slowly; both change the playback speed a little instead of jumping.
-function adaptDelay(now, dt) {
-  if (now - S.delayT > 250 && S.late.length > 50) {
-    S.delayT = now;
-    const sorted = [...S.late].sort((a, b) => a - b);
-    S.delayTarget = Math.min(DELAY_MAX_MS, Math.max(DELAY_MIN_MS, sorted[Math.floor(sorted.length * 0.99)] + 25));
-  }
-  if (S.delayTarget === undefined) return;
-  const diff = S.delayTarget - S.delay, step = Math.min(dt, 100);
-  S.delay += diff > 0 ? Math.min(diff, step * 0.25) : Math.max(diff, -step * 0.03);
-}
-function frame() {
-  requestAnimationFrame(frame);
-  const now = performance.now(), dt = now - S.lastFrame;
-  S.lastFrame = now;
-  if (now - S.rateT > 1000) { $("stRate").textContent = `${S.count} · ${Math.round(S.delay)} ms delay`; S.count = 0; S.rateT = now; }
-  const e = S.expected;
-  let pos = S.info.minPosition, cursor;
-
-  if (S.mode === "live") {
-    const L = S.live, n = L.length;
-    adaptDelay(now, dt);
-    const devNow = S.offset === null ? null : now - S.offset - S.delay;
-    if (devNow !== null && n) {
-      pos = interp(devNow, i => L[i].t, i => L[i].p, n);
-      const vel = interp(devNow, i => L[i].t, i => L[i].v, n);
-      $("readout").textContent = `${fmtPos(pos)} · ${fmtRate(vel, "s")}`;
-      // only draw samples up to the playback time
-      let m = n; while (m > 0 && L[m - 1].t > devNow) m--;
-      drawChart($("liveChart"), m, i => L[i], devNow - LIVE_WINDOW_S * 1000, devNow, devNow / 1000);
-    } else {
-      $("readout").textContent = "";
-      drawChart($("liveChart"), 0, null, 0, LIVE_WINDOW_S * 1000, LIVE_WINDOW_S);
-    }
-    const ENGINE = {playing: "● Playing", paused: "❚❚ Paused", ready: "Ready", homing: "Homing…", idle: "Idle", manual: "✋ Manual"};
-    $("machineState").textContent = !S.connected ? "Not connected" : S.device ? (ENGINE[S.device.engine] || S.device.engine) : "";
-  } else if (e && e.n) {
-    const total = e.t[e.n - 1];
-    if (S.playing) S.playT = (S.playT + dt) % total;
-    const t = S.playT;
-    pos = interp(t, i => e.t[i], i => e.p[i], e.n);
-    cursor = t;
-    $("readout").textContent = `${fmtPos(pos)} · ${(t / 1000).toFixed(2)}s`;
-    $("machineState").textContent = "Preview – the machine is not affected";
-  }
-  drawMachine(pos, zoneOf(settings()));
-  if (e) drawChart($("expChart"), e.n, i => ({t: e.t[i], p: e.p[i], v: e.v[i], a: e.a[i]}), 0, e.n ? e.t[e.n - 1] : 1, 0, cursor);
-}
-
-setSeg("unitSeg", S.units);
-renderControls();
-loadSim();
-connect();
-requestAnimationFrame(frame);
-</script>
+  </div>
+ </div>
+ <div class="inside" id="firmwarePanel" hidden>
+  <p id="board"></p>
+  <button class="primary" id="check">Controleer op updates</button>
+  <p id="release" aria-live="polite"></p>
+  <a id="download" target="_blank" rel="noopener noreferrer" hidden>OTA-bestand downloaden</a>
+  <h3>Via wifi installeren</h3>
+  <p>Kies een vertrouwd OTA-bestand voor dit bord. De motor stopt en de machine start opnieuw. Laat de voeding aan.</p>
+  <input id="file" type="file" accept=".bin">
+  <p class="notice" role="status" id="updateStatus"></p>
+  <button id="install" class="primary" disabled>Stop en installeer OTA-update</button>
+ </div>
+ <button id="sheetStop" class="danger" hidden>Stop OSSM</button>
+</dialog>
+</main>
+<script type="module" src="./viewer.js"></script>
 </body>
 </html>

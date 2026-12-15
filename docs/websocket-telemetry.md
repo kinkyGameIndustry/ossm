@@ -221,38 +221,39 @@ position  109.5 mm  velocity   227.2 mm/s  target  154.0 mm  (moving)
 
 ## Live Viewer
 
-Open `http://<ip>/` (the address the remote or the log shows). The screenshots below are
-taken from `just telemetry-mock`.
+Open [ossm.local](http://ossm.local/) or use the IP address on the remote or serial log.
+The screenshots show the simulator. The viewer controls are in Dutch.
 
 ### 1. Live
 
-Follows the machine: a drawing of the machine with the stroke range, a chart of the last 10
-seconds, the pattern and settings chosen with the remote (editable while in control), and the *expected
-trajectory* for those settings.
+**Live** shows the machine, stroke range and the last ten seconds of motion. Unlock the
+controls to change the pattern or settings. Open **Debug** to inspect the machine status,
+peak velocity, acceleration and sample rate.
 
 ![Live mode](images/websocket-telemetry/1-live.png)
 
 ### 2. Units And Series
 
-*Relative* shows fractions of the machine range like the web simulator, *Absolute* shows mm.
-Tick *Velocity* or *Acceleration* to add them to the charts.
+Open the settings icon and choose **Procent** or **Millimeter** for depth and stroke.
+Expand the motion chart to compare the live and expected trajectories. Select **Positie**
+(position), **Snelheid** (velocity) or **Versnelling** (acceleration).
 
 ![Absolute units with velocity](images/websocket-telemetry/2-live-absolute-velocity.png)
 
 ### 3. Preview
 
 Pick any pattern and settings to see the expected trajectory, and play it back on the drawing.
-This does **not** change the machine.
+Preview runs locally. Any pattern already running on the machine continues.
 
 ![Preview of Knot](images/websocket-telemetry/3-preview-knot.png)
 
-Patterns that change over time show it over the chosen duration, e.g. Deeper:
+Set **Duration** in **Debug** to see how a pattern such as Deeper changes over time.
 
 ![Preview of Deeper over 30 s](images/websocket-telemetry/4-preview-deeper.png)
 
 ### 4. Dark Mode And Phones
 
-The viewer follows the system theme (◐ switches it) and works on phones.
+Use the sun or moon icon to switch themes. On phones the motor sits near the right edge to give you more room to drag.
 
 | Dark | Phone |
 |---|---|
@@ -409,7 +410,7 @@ changes (checked 10 times per second), and at least once per second.
 | `clients`     | Connected WebSocket clients (at most 3) |
 | `control`     | `free`, `you` (this client controls) or `other` |
 
-The viewer shows it under *Machine status*:
+Open **Debug** to see the machine status.
 
 ![Machine status in the viewer](images/websocket-telemetry/8-status.png)
 
@@ -432,8 +433,9 @@ private along with the access key.
 
 ![Viewer in control](images/websocket-telemetry/7-control.png)
 
-In the viewer, *🔒 Control* asks for the code. While in control, a combined **Play / Pause** button and a separate **Stop** appear.
-The combined button shows **Resume** when a pattern is paused. Pattern and setting
+In **Live**, choose **Bediening ontgrendelen** (unlock controls) and enter the code.
+The main button switches between **Start**, **Pauze** and **Hervat** (resume).
+**Stop** is always separate. Pattern and setting
 changes apply to the machine. In **Live**, drag the rod tip with a mouse or
 finger to send `move` targets. Releasing sends the final position, which the machine
 can finish moving to and hold. See [manual control](../README.md#move-the-rod-with-a-mouse-or-finger).
@@ -495,6 +497,19 @@ ws.onmessage = (ev) => {
 ```
 
 ## Firmware Updates
+
+**Using the built-in viewer on v2.2.4 or later**
+
+1. Open **Firmware** to see the running version and board. Select **Controleer op updates**
+   to check the latest GitHub release. The browser needs internet access for this check.
+2. Download the matching `-ota.bin` file or use a trusted local copy. Verify it against
+   the release's `SHA256SUMS.txt`.
+3. Unlock the controls in **Live**, return to **Firmware**, and choose the file.
+4. Select **Stop en installeer OTA-update** and confirm. The viewer waits for the motor
+   to switch off before uploading. Keep the OSSM powered until it restarts and check
+   the version shown in the viewer.
+
+**Updating from earlier OTA-capable versions**
 
 From version 2.1.0 the ESP32-S3 firmware updates itself over WiFi. The
 [OSSM Streaming Tools](https://github.com/kinkyGameIndustry/ossmstreamingtools) app does it

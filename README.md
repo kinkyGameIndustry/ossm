@@ -18,7 +18,7 @@ on the same network. The built-in viewer needs no separate server or cloud accou
 | [Mouse and touch control](#move-the-rod-with-a-mouse-or-finger) | Drag the rod tip in **Live** to set a position. The firmware updates the target during motion and holds the final position. |
 | [Encrypted WebSocket](#building-apps) | Stream motion samples at 100 Hz, read machine status and build a controller using the same commands as the viewer. |
 | [M5 remote](https://github.com/kinkyGameIndustry/OSSM-M5-Remote/tree/home-wifi-channel) | Read the machine's pattern list, select patterns by name and open the viewer from a QR code. |
-| 🆕 [Updates over WiFi](docs/websocket-telemetry.md#firmware-updates) | From v2.1.0, install new firmware from OSSM Streaming Tools or a script, without a cable. An update that does not start properly goes back to the previous firmware by itself. |
+| 🆕 [Updates over WiFi](docs/websocket-telemetry.md#firmware-updates) | Open **Firmware** in the viewer to check for releases and install an OTA file. OSSM Streaming Tools and the example script also support Wi-Fi updates. |
 | [Status LED](#status-led-colors) | On OSSM Alt, see when Wi-Fi is connecting, setup is available or an app has control. |
 
 The optional [Tip Control app](apps/ossm-tip-control/README.md) runs on your computer.
@@ -70,11 +70,11 @@ Motors: 57AIM series (RS485/Modbus or step/dir).
 ## Installing The Firmware
 
 Download the pre-built image for your ESP32-S3 board from
-[OSSM Firmware v2.2.0](https://github.com/kinkyGameIndustry/ossm/releases/tag/v2.2.0).
+[OSSM Firmware v2.2.4](https://github.com/kinkyGameIndustry/ossm/releases/tag/v2.2.4).
 The [web flashing guide](docs/web-flashing.md) shows how to upload it over USB and
 configure Wi-Fi from Android or iPhone.
 
-**Coming from v2.0.0 or older?** Flash v2.2.0 once over USB. It brings a new partition table with
+**Coming from v2.0.0 or older?** Flash v2.2.4 once over USB. It brings a new partition table with
 two firmware slots, which only a USB flash can write. After that,
 [updates go over WiFi](docs/websocket-telemetry.md#firmware-updates).
 
@@ -179,13 +179,16 @@ channel 1. It retries the saved network every two minutes while stationary.
 1. On the same network, open [http://ossm.local/](http://ossm.local/). If the name does
    not resolve, use the IP address shown by the remote or serial log.
 2. Enter the **access key** when prompted, or scan the M5 remote's private viewer QR code.
-   **Live** shows the rod, recent motion, the expected trajectory and machine status.
-   **Preview** simulates a pattern in the browser without sending motion commands.
-3. To operate the machine, select **Live → 🔒 Control** and enter the six-digit control
-   code. The header changes to **In control**. A combined **Play / Pause** button and a separate **Stop** appear below the machine
-   drawing. The combined button shows **Resume** when a pattern is paused. You can now adjust speed, depth, stroke and sensation.
+   **Live** shows the rod and the last ten seconds of motion. Expand the chart to see the
+   expected trajectory. **Preview** simulates a pattern locally. Switching to Preview leaves
+   any running motion on the machine active.
+3. Choose **Live → Bediening ontgrendelen** (unlock controls) and enter the six-digit
+   control code. Use **Start**, **Pauze** (pause) or **Hervat** (resume) and the separate
+   **Stop** button. Changes to the four sliders in Live apply to the machine.
+4. Open **Debug** for machine status, calibration and telemetry. The **Firmware** button
+   shows the installed version and opens [Wi-Fi updates](docs/websocket-telemetry.md#firmware-updates).
 
-**Missing buttons?** Check that the page says **connected** and that **Live** is selected.
+**Missing buttons?** Check that the page says **Verbonden** (connected) and **Live** is selected.
 A connected viewer can be read-only. If another tab or Tip Control owns the session,
 release control there first. See [access and control codes](#security).
 
@@ -194,16 +197,16 @@ release control there first. See [access and control codes](#security).
 **Dragging in Live moves the physical machine.** The first move after power-up or Stop can
 start homing. Check the travel path and settings before touching the drawing.
 
-1. With **In control** visible, set speed, depth and stroke. Grab the **tip of the rod**
+1. With the controls unlocked, set speed, depth and stroke. Grab the **tip of the rod**
    in the drawing and drag horizontally. On a touchscreen, press and slide the tip.
 2. The firmware replaces the current target as you drag. Depth sets the deepest point
    and stroke sets how far back you can move. For example, 70% depth and 30% stroke
    give a range of 40–70% of travel.
 3. Release to send the final target. The machine can finish moving to it and hold there.
-   **Pause** interrupts motion while keeping calibration. **Play** returns to the selected
+   **Pauze** interrupts motion while keeping calibration. **Start** starts the selected
    pattern. **Stop** disables the motor and the next start requires homing.
 
-![Machine status and control](docs/images/websocket-telemetry/8-status.png)
+<img src="docs/images/websocket-telemetry/6-phone.png" alt="Touch controls in Live" width="300">
 
 ### Security
 

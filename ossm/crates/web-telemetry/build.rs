@@ -10,6 +10,8 @@ use flate2::{Compression, write::GzEncoder};
 
 /// `(URL path, file in assets/, content type)`
 const FILES: &[(&str, &str, &str)] = &[
+    ("/viewer.js", "viewer.js", "text/javascript; charset=utf-8"),
+    ("/updates.js", "updates.js", "text/javascript; charset=utf-8"),
     ("/", "index.html", "text/html; charset=utf-8"),
     ("/index.html", "index.html", "text/html; charset=utf-8"),
     (

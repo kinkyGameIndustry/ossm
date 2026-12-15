@@ -30,6 +30,8 @@ PATTERN_ENGINE = ROOT / "ossm" / "crates" / "pattern-engine" / "src"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 FILES = {
+    "/viewer.js": ("viewer.js", "text/javascript; charset=utf-8"),
+    "/updates.js": ("updates.js", "text/javascript; charset=utf-8"),
     "/": ("index.html", "text/html; charset=utf-8"),
     "/index.html": ("index.html", "text/html; charset=utf-8"),
     "/trajectory_recorder.js": ("trajectory_recorder.js", "text/javascript; charset=utf-8"),
