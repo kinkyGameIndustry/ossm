@@ -6,7 +6,9 @@
 #   ossm-<tag>-<board>-ota.bin  the app alone, for updates over WiFi
 #   SHA256SUMS.txt              checksums of all of them
 #
-# All with WiFi and the WebSocket (`websocket` feature).
+# All with WiFi and the WebSocket (`websocket` feature). Local folders such as
+# the home folder are replaced in the binaries (scripts/rustc-strip-paths.sh)
+# and the build fails if one remains.
 #
 #   scripts/release-images.sh v2.1.0 [output directory, default dist/v2.1.0]
 set -euo pipefail
@@ -25,6 +27,7 @@ fi
 
 mkdir -p "$out"
 cd "$root"
+export RUSTC_WRAPPER="$root/scripts/rustc-strip-paths.sh"
 for board in ossm-alt waveshare seeed-xiao; do
   OSSM_WEBSOCKET=1 OSSM_RELEASE_ID="$tag" just build "$board"
   elf="$firmware/target/xtensa-esp32s3-none-elf/release/$board"
@@ -33,6 +36,8 @@ for board in ossm-alt waveshare seeed-xiao; do
   espflash save-image --chip esp32s3 --partition-table "$firmware/partitions.csv" \
     "$elf" "$out/ossm-$tag-$board-ota.bin"
 done
+
+scripts/check-no-local-paths.sh "$out"/ossm-"$tag"-*.bin
 
 cd "$out"
 shasum -a 256 ossm-*.bin > SHA256SUMS.txt
