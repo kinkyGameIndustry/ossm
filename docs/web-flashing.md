@@ -1,4 +1,4 @@
-# Install OSSM Firmware v2.2.0 from your browser
+# Install OSSM Firmware v2.2.1 from your browser
 
 Use a desktop Chrome or Edge browser, a USB data cable and the firmware image for your
 exact controller board. Keep the OSSM stationary and close any serial monitor or
@@ -6,13 +6,13 @@ other flasher before connecting.
 
 | Controller board | Download |
 |---|---|
-| OSSM Alt Edition (ESP32-S3) | [ossm-v2.2.0-ossm-alt.bin](https://github.com/kinkyGameIndustry/ossm/releases/download/v2.2.0/ossm-v2.2.0-ossm-alt.bin) |
-| Waveshare Industrial ESP32-S3-RS485-CAN | [ossm-v2.2.0-waveshare.bin](https://github.com/kinkyGameIndustry/ossm/releases/download/v2.2.0/ossm-v2.2.0-waveshare.bin) |
-| Seeed Studio XIAO ESP32-S3 with RS485 breakout | [ossm-v2.2.0-seeed-xiao.bin](https://github.com/kinkyGameIndustry/ossm/releases/download/v2.2.0/ossm-v2.2.0-seeed-xiao.bin) |
+| OSSM Alt Edition (ESP32-S3) | [ossm-v2.2.1-ossm-alt.bin](https://github.com/kinkyGameIndustry/ossm/releases/download/v2.2.1/ossm-v2.2.1-ossm-alt.bin) |
+| Waveshare Industrial ESP32-S3-RS485-CAN | [ossm-v2.2.1-waveshare.bin](https://github.com/kinkyGameIndustry/ossm/releases/download/v2.2.1/ossm-v2.2.1-waveshare.bin) |
+| Seeed Studio XIAO ESP32-S3 with RS485 breakout | [ossm-v2.2.1-seeed-xiao.bin](https://github.com/kinkyGameIndustry/ossm/releases/download/v2.2.1/ossm-v2.2.1-seeed-xiao.bin) |
 
 These ESP32-S3 images include Wi-Fi, Improv via BLE, the local web interface and the
 encrypted WebSocket. The original ESP32 OSSM Reference Board requires a different build.
-The [release page](https://github.com/kinkyGameIndustry/ossm/releases/tag/v2.2.0) also
+The [release page](https://github.com/kinkyGameIndustry/ossm/releases/tag/v2.2.1) also
 provides SHA-256 checksums.
 
 ## Flash over USB
@@ -40,7 +40,7 @@ Use **OSSM firmware** in the settings of
 `-ota.bin` image for your board and keep your Wi-Fi settings and access key. If an update does
 not start properly, the OSSM goes back to the previous firmware by itself.
 
-Coming from v2.0.0 or older: those versions cannot update over WiFi. Flash v2.2.0 over USB
+Coming from v2.0.0 or older: those versions cannot update over WiFi. Flash v2.2.1 over USB
 once, as described above. It brings a new partition table with two firmware slots.
 
 ## Connect after installation
