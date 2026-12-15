@@ -75,7 +75,7 @@ aside h2.sub{font-size:13px;margin:0 0 8px}
       <canvas id="machine"></canvas>
       <div class="row">
         <button class="btn" id="play" hidden>▷ Play</button>
-        <span id="ctrl" hidden><button class="btn" id="cPlay">▶ Play</button> <button class="btn" id="cPause">❚❚ Pause</button> <button class="btn stop" id="cStop">■ Stop</button></span>
+        <span id="ctrl" hidden><button class="btn" id="cPlayPause" disabled>▶ Play</button> <button class="btn stop" id="cStop">■ Stop</button></span>
         <span class="badge" id="machineState"></span>
         <span class="spacer"></span>
         <span class="badge" id="readout"></span>
@@ -215,6 +215,26 @@ function updateStats() {
 
 // ---- Controls ----
 const SLIDERS = ["depth", "stroke", "speed", "sensation"];
+function playPauseAction() {
+  switch (S.device?.engine) {
+    case "idle":
+    case "ready":
+      return {type: "play", label: "▶ Play"};
+    case "playing":
+    case "manual":
+    case "homing":
+      return {type: "pause", label: "❚❚ Pause"};
+    case "paused":
+      return {type: "resume", label: "▶ Resume"};
+    default:
+      return null;
+  }
+}
+function renderPlayPause() {
+  const button = $("cPlayPause"), action = playPauseAction();
+  button.textContent = action?.label ?? "▶ Play";
+  button.disabled = !action;
+}
 function renderControls() {
   const s = settings(), live = S.mode === "live";
   const sel = $("pattern");
@@ -240,8 +260,7 @@ function renderControls() {
       : S.device ? "Follows the machine. Change settings with your remote." : "Waiting for the machine…")
     : "Try settings without changing the machine.";
   $("ctrl").hidden = !(live && S.control);
-  const paused = S.device && S.device.engine === "paused";
-  $("cPause").textContent = paused ? "▶ Resume" : "❚❚ Pause";
+  renderPlayPause();
   $("ctrlBtn").hidden = !S.info.control;
   $("ctrlBtn").textContent = S.control ? "● In control" : "🔒 Control";
   $("ctrlBtn").classList.toggle("ctl", S.control);
@@ -325,8 +344,12 @@ $("ctrlBtn").onclick = () => {
   const code = prompt("Control code (shown by the M5 remote's QR code):");
   if (code) { S.code = code.trim(); authenticate(); }
 };
-$("cPlay").onclick = () => send({type: "play", pattern: S.selected ?? settings().pattern});
-$("cPause").onclick = () => send({type: S.device && S.device.engine === "paused" ? "resume" : "pause"});
+$("cPlayPause").onclick = () => {
+  const action = playPauseAction();
+  if (S.mode !== "live" || !S.control || !action) return;
+  if (action.type === "play") send({type: "play", pattern: S.selected ?? settings().pattern});
+  else send({type: action.type});
+};
 $("cStop").onclick = () => send({type: "stop"});
 // A link from the remote's QR code carries the key and the code:
 // http://ossm.local/#key=<access key>&code=123456 (the part after # is never sent over the network)
@@ -449,7 +472,10 @@ function handle(m) {
       // The machine runs again: the note about why it stopped is old news
       if (S.notice && ["homing", "playing", "manual"].includes(m.engine)) { S.notice = null; renderControls(); }
       // While controlling, keep what was just set until the machine confirms it
-      if (S.control && Date.now() - S.lastSet < 500) return;
+      if (S.control && Date.now() - S.lastSet < 500) {
+        renderPlayPause();
+        return;
+      }
       if (S.mode === "live") { renderControls(); recompute(); }
     }
 }

@@ -432,8 +432,9 @@ private along with the access key.
 
 ![Viewer in control](images/websocket-telemetry/7-control.png)
 
-In the viewer, *🔒 Control* asks for the code. While in control, Play/Pause/Stop appear and the
-pattern and settings change the machine. In **Live**, drag the rod tip with a mouse or
+In the viewer, *🔒 Control* asks for the code. While in control, a combined **Play / Pause** button and a separate **Stop** appear.
+The combined button shows **Resume** when a pattern is paused. Pattern and setting
+changes apply to the machine. In **Live**, drag the rod tip with a mouse or
 finger to send `move` targets. Releasing sends the final position, which the machine
 can finish moving to and hold. See [manual control](../README.md#move-the-rod-with-a-mouse-or-finger).
 

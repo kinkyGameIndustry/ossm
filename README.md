@@ -182,8 +182,8 @@ channel 1. It retries the saved network every two minutes while stationary.
    **Live** shows the rod, recent motion, the expected trajectory and machine status.
    **Preview** simulates a pattern in the browser without sending motion commands.
 3. To operate the machine, select **Live → 🔒 Control** and enter the six-digit control
-   code. The header changes to **In control**. **Play**, **Pause** and **Stop** appear
-   below the machine drawing. You can now adjust speed, depth, stroke and sensation.
+   code. The header changes to **In control**. A combined **Play / Pause** button and a separate **Stop** appear below the machine
+   drawing. The combined button shows **Resume** when a pattern is paused. You can now adjust speed, depth, stroke and sensation.
 
 **Missing buttons?** Check that the page says **connected** and that **Live** is selected.
 A connected viewer can be read-only. If another tab or Tip Control owns the session,
