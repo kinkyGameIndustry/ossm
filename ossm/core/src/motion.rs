@@ -66,10 +66,23 @@ struct MotionTarget {
     arrival_velocity: f64,
     /// Shortest duration of the move (s).
     min_duration: Option<f64>,
-    /// The move has its own acceleration limit (manual control).
+    /// Manual and Torque moves keep their real velocity when replanning.
     explicit_acceleration: bool,
     /// Torque limit as a fraction (0.0–1.0). `None` uses the motor default.
     torque: Option<f64>,
+}
+
+impl MotionTarget {
+    /// Include the speed gained while ramping acceleration back to zero.
+    fn needs_braking(&self, v: f64, a: f64) -> bool {
+        let delta = a * a / (2.0 * self.jerk);
+        if v * a < 0.0 {
+            // Already braking: do not stretch the ramp past zero velocity.
+            v.abs() > self.velocity + 1e-6 || a.abs() > self.acceleration || delta > v.abs()
+        } else {
+            v.abs() + delta > self.velocity + 1e-6
+        }
+    }
 }
 
 /// Drives the motion state machine and enforces safe motion profiles.
@@ -417,10 +430,10 @@ impl<'a, B: Board> MotionController<'a, B> {
 
     async fn update_recovery(&mut self, cmd: MotionCommand) {
         let target = self.make_target(cmd);
-        let Some(torque) = target.torque else {
+        if target.torque.is_none() {
             self.stop_torque().await;
             return;
-        };
+        }
         let Some(recovery) = self.recovery.as_mut() else { return };
         let remaining = target.position - recovery.command;
         if target.velocity < 1.0 || remaining * (recovery.goal - recovery.command) < 0.0 {
@@ -430,13 +443,11 @@ impl<'a, B: Board> MotionController<'a, B> {
         // A live adjustment can reduce the demand immediately, never increase
         // output or speed to overcome resistance.
         recovery.max_speed = recovery.max_speed.min(target.velocity);
+        recovery.acceleration = recovery.acceleration.min(target.acceleration);
         if remaining.abs() < (recovery.goal - recovery.command).abs() {
             recovery.goal = target.position;
         }
-        self.target = Some(MotionTarget {
-            torque: Some(torque.min(self.applied_torque.unwrap_or(0.0))),
-            ..target
-        });
+        self.target = Some(target);
         self.apply_torque().await;
     }
 
@@ -576,6 +587,19 @@ impl<'a, B: Board> MotionController<'a, B> {
 
         if self.state == MotionState::Moving {
             self.swap_background_plan();
+            // A live reduction may have used the old limits to brake. Once
+            // braking ends, use the lower limits for the rest of this stroke.
+            let v = self.input.current_velocity[0];
+            let a = self.input.current_acceleration[0];
+            if let Some(target) = self.target.filter(|t| t.torque.is_some())
+                && self.input.control_interface == ControlInterface::Position
+                && (self.input.max_acceleration[0] > target.acceleration
+                    || self.input.max_jerk[0] > target.jerk)
+                && v * a >= 0.0 && a.abs() <= target.acceleration
+                && !target.needs_braking(v, a)
+            {
+                self.sync_ruckig();
+            }
         }
 
         let result = if self.following {
@@ -1037,13 +1061,13 @@ impl<'a, B: Board> MotionController<'a, B> {
     /// Ramped by the squareroot of the input to allow fine granularity of low values.
     /// Only 95% of the maximum value is potentially used. This seems to make ruckig more stable.
     /// When velocity is slowing, previous jerk is used if it is greater then the new jerk to ensure time to slow down.
-    fn fraction_to_jerk(&self, fraction: f64, speed: f64) -> f64 {
+    fn fraction_to_jerk(&self, fraction: f64, speed: f64, keep_braking_jerk: bool) -> f64 {
         let speed_3 = 2.0 * speed.powf(3.0);
         let max_jerk = 0.95 * speed_3 / 12.0.powf(2.0);
         let rail_2 = (self.limits.max_position_mm - self.limits.min_position_mm).powf(2.0);
         let min_jerk = speed_3 / rail_2;
         let mm_s3 = self.ramp_by_exponent(fraction, 0.5) * max_jerk + min_jerk;
-        if self.input.current_velocity[0].abs() > speed && self.input.max_jerk[0] > mm_s3 {
+        if keep_braking_jerk && self.input.current_velocity[0].abs() > speed && self.input.max_jerk[0] > mm_s3 {
             return self.input.max_jerk[0];
         }
         mm_s3.clamp(1.0, self.limits.max_jerk_mm_s3)
@@ -1081,22 +1105,43 @@ impl<'a, B: Board> MotionController<'a, B> {
     }
 
     fn make_target(&self, cmd: MotionCommand) -> MotionTarget {
-        let speed = self.fraction_to_velocity(cmd.speed);
-        let acceleration = self.fraction_to_acceleration(cmd.acceleration);
+        // Plan against the same ceiling that is written to the drive. During
+        // recovery and its return probe, output can only decrease.
+        let torque = cmd.torque.map(|requested| {
+            let cap = f64::from(self.limits_config.output_pct) / 100.0;
+            let output = requested.clamp(0.0, cap);
+            if self.recovery.is_some() || self.blocked_direction.is_some() {
+                output.min(self.applied_torque.unwrap_or(0.0))
+            } else {
+                output
+            }
+        });
+        let mut speed = self.fraction_to_velocity(cmd.speed);
+        let mut acceleration = self.fraction_to_acceleration(cmd.acceleration);
+        if let Some(output) = torque {
+            let (v, a) = tracking::motion_caps(output);
+            speed = speed.min(self.fraction_to_velocity(v));
+            acceleration = acceleration.min((a * self.limits.max_acceleration_mm_s2).max(1.0));
+        }
         let position = self.fraction_to_mm(cmd.position);
-        let jerk = match cmd.acceleration {
+        let mut jerk = match cmd.acceleration {
             Some(_) => (acceleration / EXPLICIT_ACCELERATION_RAMP_SECS).clamp(1.0, self.limits.max_jerk_mm_s3),
-            None => self.fraction_to_jerk(cmd.jerk, speed),
+            None => self.fraction_to_jerk(cmd.jerk, speed, torque.is_none()),
         };
+        if torque.is_some() {
+            // At least 100 ms to reach the acceleration ceiling. Keep the
+            // softer speed-dependent ramp at low speeds.
+            jerk = jerk.min(acceleration * 10.0);
+        }
         MotionTarget {
             position,
             arrival_velocity: self.arrival_velocity(cmd.arrival_velocity, position, speed, acceleration, jerk),
             min_duration: cmd.min_duration.filter(|d| *d > 0.0),
             velocity: speed,
             jerk,
-            explicit_acceleration: cmd.acceleration.is_some(),
+            explicit_acceleration: cmd.acceleration.is_some() || torque.is_some(),
             acceleration,
-            torque: cmd.torque,
+            torque,
         }
     }
 
@@ -1111,12 +1156,19 @@ impl<'a, B: Board> MotionController<'a, B> {
             self.input.control_interface = ControlInterface::Position;
             self.input.duration_discretization = DurationDiscretization::Discrete;
             self.input.target_position[0] = target.position;
-            self.input.max_jerk[0] = target.jerk;
-            self.input.max_acceleration[0] = target.acceleration;
+            // Reducing output mid-stroke must not take away the braking
+            // capability needed to stop at the current endpoint.
+            let v = self.input.current_velocity[0];
+            let a = self.input.current_acceleration[0];
+            let braking = target.torque.is_some() && target.needs_braking(v, a);
+            if !braking {
+                self.input.max_jerk[0] = target.jerk;
+                self.input.max_acceleration[0] = target.acceleration;
+            }
             self.input.max_velocity[0] = target.velocity;
             self.input.target_velocity[0] = target.arrival_velocity;
             self.input.minimum_duration = target.min_duration;
-            // Manual moves keep their real state: Ruckig brakes to the lower
+            // Manual and Torque moves keep their real state: Ruckig brakes to the lower
             // speed within their acceleration limit, where this shortcut
             // would change velocity in a single tick
             if !target.explicit_acceleration && self.input.current_velocity[0].abs() > target.velocity {
@@ -1137,11 +1189,7 @@ impl<'a, B: Board> MotionController<'a, B> {
     }
 
     async fn apply_torque(&mut self) {
-        let cap = f64::from(self.limits_config.output_pct) / 100.0;
-        let mut fraction = self.target.and_then(|t| t.torque).map_or(1.0, |t| t.min(cap));
-        if self.blocked_direction.is_some() {
-            fraction = fraction.min(self.applied_torque.unwrap_or(0.0));
-        }
+        let fraction = self.target.and_then(|t| t.torque).unwrap_or(1.0);
         if self.applied_torque == Some(fraction) {
             return;
         }

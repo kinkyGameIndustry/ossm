@@ -148,24 +148,30 @@ fn torque_yields_reverses_and_respects_stop() {
             patterns.send(PatternEvent::Stop);
             wait_for(EnginePhase::Idle).await;
         }
-        // At the reported speed, observe the same 20-tick slots as the
-        // physical timing trace. Current must never precede a moving command.
-        patterns.update(PatternUpdate::Speed(0.33)).unwrap();
+        // Ask for full speed independently of the web slider. The 40% drive
+        // ceiling wins over 50% Sensation output, even across reversals.
+        patterns.update(PatternUpdate::Speed(1.0)).unwrap();
         patterns.send(PatternEvent::Play(torque));
         wait_for(EnginePhase::Playing(torque)).await;
         let mut samples = observer.subscribe_samples().unwrap();
         let initial_reads = drive.current_reads.get();
         let mut moving = 0;
+        let mut peak = 0.0_f64;
         for _ in 0..200 {
             Timer::after_millis(10).await;
             let sample = samples.try_next_message_pure().unwrap();
             if sample.phase == MotionPhase::Moving && sample.feedback.is_some() {
                 moving += 1;
+                peak = peak.max(sample.velocity_mm_s.abs());
+                assert!(sample.acceleration_mm_s2.abs() <= 1200.01);
+                assert!(!sample.feedback.unwrap().recovering);
                 assert_eq!(sample.feedback.unwrap().current_a, None);
             }
         }
         assert!(moving > 170);
+        assert!((185.0..=186.01).contains(&peak), "{peak}");
         assert_eq!(drive.current_reads.get(), initial_reads);
+
         patterns.send(PatternEvent::Pause);
         while observer.state().phase != MotionPhase::Paused {
             Timer::after_millis(10).await;
@@ -182,9 +188,91 @@ fn torque_yields_reverses_and_respects_stop() {
             latest = Some(sample);
         }
         assert_eq!(latest.unwrap().feedback.unwrap().current_a, None);
+
+        // Reduce the output while cruising. Decelerate from the actual
+        // velocity rather than snapping to 25% in one controller tick.
+        let mut previous = loop {
+            Timer::after_millis(10).await;
+            let sample = samples.try_next_message_pure().unwrap();
+            if sample.velocity_mm_s.abs() > 185.0 {
+                break sample.velocity_mm_s;
+            }
+        };
+        patterns.update(PatternUpdate::Sensation(-0.5)).unwrap();
+        let mut reduced_peak = 0.0_f64;
+        for tick in 0..180 {
+            Timer::after_millis(10).await;
+            let sample = samples.try_next_message_pure().unwrap();
+            assert!((sample.velocity_mm_s - previous).abs() <= 12.01, "{tick}: {sample:?}");
+            previous = sample.velocity_mm_s;
+            if tick > 30 {
+                assert_eq!(drive.torque.get(), 0.25);
+                assert!(sample.acceleration_mm_s2.abs() <= 750.01, "{tick}: {sample:?}");
+                reduced_peak = reduced_peak.max(previous.abs());
+            }
+        }
+        assert!((149.0..=150.01).contains(&reduced_peak), "{reduced_peak}");
+        // Also cut output sharply during acceleration, before reaching
+        // the lower speed. The old ramp must brake without leaving the stroke.
+        loop {
+            Timer::after_millis(10).await;
+            let sample = samples.try_next_message_pure().unwrap();
+            if sample.acceleration_mm_s2 > 500.0 && sample.velocity_mm_s > 0.0 {
+                break;
+            }
+        }
+        patterns.update(PatternUpdate::Sensation(-0.9)).unwrap();
+        for tick in 0..250 {
+            Timer::after_millis(10).await;
+            let sample = samples.try_next_message_pure().unwrap();
+            assert!((0.0..=110.501).contains(&sample.position_mm), "{tick}: {sample:?}");
+            if tick > 40 {
+                assert!(sample.velocity_mm_s.abs() <= 66.01, "{tick}: {sample:?}");
+                assert!(sample.acceleration_mm_s2.abs() <= 150.01, "{tick}: {sample:?}");
+            }
+        }
+        assert_eq!(patterns.phase(), EnginePhase::Playing(torque));
+        patterns.update(PatternUpdate::Sensation(0.0)).unwrap();
+        Timer::after_millis(200).await;
         drop(samples);
         patterns.send(PatternEvent::Stop);
         wait_for(EnginePhase::Idle).await;
+
+        // With the default output ceiling, exercise each quarter of the
+        // Sensation range and a user speed lower than the dynamic limit.
+        assert!(tracking::configure(tracking::Settings::DEFAULT));
+        for (sensation, requested, max_speed, max_accel) in [
+            (-0.5, 1.0, 150.0, 750.0),
+            (0.0, 1.0, 210.0, 1500.0),
+            (0.5, 1.0, 258.0, 2250.0),
+            (1.0, 1.0, 300.0, 3000.0),
+            (1.0, 0.1, 60.0, 3000.0),
+        ] {
+            patterns.update(PatternUpdate::Sensation(sensation)).unwrap();
+            patterns.update(PatternUpdate::Speed(requested)).unwrap();
+            patterns.send(PatternEvent::Play(torque));
+            wait_for(EnginePhase::Playing(torque)).await;
+            let mut samples = observer.subscribe_samples().unwrap();
+            let mut peak = 0.0_f64;
+            for _ in 0..180 {
+                Timer::after_millis(10).await;
+                let sample = samples.try_next_message_pure().unwrap();
+                if let Some(feedback) = sample.feedback {
+                    assert!(!feedback.recovering);
+                    assert!(sample.acceleration_mm_s2.abs() <= max_accel + 0.01);
+                    peak = peak.max(sample.velocity_mm_s.abs());
+                }
+            }
+            assert!(peak > max_speed * 0.95 && peak <= max_speed + 0.01, "{peak} vs {max_speed}");
+            patterns.send(PatternEvent::Stop);
+            wait_for(EnginePhase::Idle).await;
+        }
+        assert!(tracking::configure(tracking::Settings {
+            output_pct: 40,
+            ..tracking::Settings::DEFAULT
+        }));
+        patterns.update(PatternUpdate::Sensation(0.0)).unwrap();
+
         // The real Torque pattern must keep cycling when only one direction
         // is obstructed. The output follows a lower Sensation even mid-recovery.
         patterns.update(PatternUpdate::Speed(0.2)).unwrap();

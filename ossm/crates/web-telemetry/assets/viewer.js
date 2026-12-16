@@ -54,7 +54,7 @@ for(const [id,title] of fields){
  $('faders').insertAdjacentHTML('beforeend','<div class="fader"><label class="row" for="'+id+'">'+ico(id)+title+'<output id="'+id+'Val" for="'+id+'"></output></label><div class="range"><input type="range" id="'+id+'" min="'+(id==='sensation'?-100:0)+'" max="100" aria-label="'+title+'"></div></div>');
  }
 function fillRange(input){
- const pct=100*(+input.value-input.min)/(input.max-input.min),origin=+input.min<0?50:0;
+ const pct=100*(+input.value-input.min)/Math.max(1,input.max-input.min),origin=+input.min<0?50:0;
  input.style.setProperty('--from',Math.min(pct,origin)+'%');
  input.style.setProperty('--to',Math.max(pct,origin)+'%');
 }
@@ -127,15 +127,23 @@ async function loadSim() {
     loadingSim = false;
   }
 }
+// Mirror tracking::motion_caps for the slider and the local simulator.
+// The controller enforces the limit independently for every client.
+const torqueOutput = s => Math.min((s.sensation+100)/2, S.tracking?.output ?? 100);
+function speedLimit(s, pattern) {
+  if (S.info.patterns.find(p=>p.idx===pattern)?.name !== "Torque") return 100;
+  return Math.floor(50*Math.sqrt(torqueOutput(s)/100)+1e-5);
+}
 let lastKey = "";
 function recompute(force) {
   if (!S.recorder) return;
   if (S.mode === "live" && (!$("sheet").open || ($("graphsPanel").hidden && $("debugPanel").hidden))) return;
-  const s = settings(), key = [S.info.minPosition, S.info.maxPosition, s.pattern, s.depth, s.stroke, s.speed, s.sensation, S.duration].join();
+  const s = settings(), speed = Math.min(s.speed, speedLimit(s, s.pattern));
+  const key = [S.info.minPosition, S.info.maxPosition, s.pattern, s.depth, s.stroke, speed, s.sensation, S.duration].join();
   if (key === lastKey && !force) return;
   lastKey = key;
   const dt = S.recorder.timestep_ms(), n = Math.round(S.duration * 1000 / dt);
-  const r = S.recorder.record(s.pattern, s.depth / 100, s.stroke / 100, s.speed / 100, s.sensation / 100, n);
+  const r = S.recorder.record(s.pattern, s.depth / 100, s.stroke / 100, speed / 100, s.sensation / 100, n);
   // The recorder works in fractions of the machine range
   const rp = r.position, rv = r.velocity, ra = r.acceleration, m = rp.length;
   r.free();
@@ -212,10 +220,14 @@ function renderControls(){
   $("patternDesc").textContent=meta?.description || "";
   const locked=live && (!S.control || !S.device || ota.busy);
   sel.disabled=locked;
+  const limit=live && s.engine==="manual" && S.selected==null ? 100 : speedLimit(s,pattern);
+  $("speed").max=limit;
   for(const k of SLIDERS){
     const input=$(k);
-    input.value=s[k];input.disabled=locked;fillRange(input);
+    input.value=s[k];input.disabled=locked || (k==="speed" && !limit);fillRange(input);
     let value=s[k]+"%";
+    if(k==="speed" && limit<100) value=input.value+"% · max. "+limit+"%";
+    if(k==="sensation" && limit<100) value+=" · output "+torqueOutput(s)+"%";
     if(S.units==="abs" && (k==="depth" || k==="stroke")){
       const percent=k==="depth"?s.depth:Math.min(s.depth,s.stroke);
       value=Math.round(percent*span()/100)+" mm";
@@ -263,11 +275,16 @@ $("pattern").onchange = e => {
 for (const k of SLIDERS) $(k).oninput = e => {
   const value = +e.target.value;
   if (S.mode === "live" && (!S.control || !S.device || ota.busy)) return;
-  if (S.mode === "live") {
-    S.device[k] = value;
-    sendSetting(k, value);
-  } else {
-    S.preview[k] = value;
+  const s = settings(), live = S.mode === "live";
+  s[k] = value;
+  if (live) sendSetting(k, value);
+  // A higher output should not revive a previously capped speed.
+  if (k === "sensation" && +$("speed").max < 100) {
+    const speed = Math.min(+$("speed").value, speedLimit(s, +$("pattern").value));
+    if (speed < s.speed) {
+      s.speed = speed;
+      if (live) sendSetting("speed", speed);
+    }
   }
   renderControls(); recompute();
 };

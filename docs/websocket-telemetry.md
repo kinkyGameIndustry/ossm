@@ -522,6 +522,28 @@ On the RS485 build, **Instellingen → Torque · Kracht en herstel** adjusts the
 defaults applied at every restart. These settings, feedback polling and recovery
 apply only to the Torque pattern. Its output uses the lower of the pattern limit
 and the configured ceiling. Other patterns, manual control and homing are unaffected.
+
+For Torque, Sensation from −100% to +100% maps to 0–100% motor output.
+With effective output fraction `q` after the ceiling, the controller limits
+requested speed to `floor(50 × sqrt(q))` percent of machine speed. Normal
+acceleration is capped at `0.10 × q` of machine acceleration, with at least
+100 ms to ramp up to that cap. The default machine limits give the following
+initial tuning values.
+
+| Effective output | Speed ceiling | Acceleration ceiling |
+| --- | --- | --- |
+| 25% | 25% | 750 mm/s² |
+| 40% | 31% | 1,200 mm/s² |
+| 50% | 35% | 1,500 mm/s² |
+| 75% | 43% | 2,250 mm/s² |
+| 100% | 50% | 3,000 mm/s² |
+
+These limits are estimates. Load and friction can still trigger recovery.
+When output drops mid-stroke, braking can temporarily use the previous ramp
+to slow from the current velocity. Stop and fault handling remain independent.
+The state message reports the requested speed. The web slider and Preview
+apply the speed ceiling, while Preview uses a simplified acceleration model.
+
 Leaving Torque brakes the current move. Switching during recovery disables the
 motor and returns to idle. Torque reads the encoder before each position
 command. The extra supply current read takes place only while paused, so it

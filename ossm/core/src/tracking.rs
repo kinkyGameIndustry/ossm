@@ -3,6 +3,15 @@ use core::cell::Cell;
 use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex};
 use num_traits::float::Float;
 
+/// Initial Torque tuning, expressed as fractions of machine limits. Scale
+/// acceleration with available output and speed with its square root so
+/// v²/(2a) stays roughly constant. This is not a measured force model.
+pub(crate) fn motion_caps(output: f64) -> (f64, f64) {
+    // Match whole slider percentages even after a round trip through f32.
+    let speed_pct = Float::floor(50.0 * Float::sqrt(output) + 1e-5);
+    (speed_pct / 100.0, 0.10 * output)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     pub output_pct: u16,
@@ -161,6 +170,22 @@ impl Recovery {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn torque_caps_scale_with_output() {
+        let cases = [(0, 0), (5, 11), (10, 15), (25, 25), (40, 31), (50, 35), (75, 43), (100, 50)];
+        for (pct, speed) in cases {
+            let (v, a) = motion_caps(f64::from(pct) / 100.0);
+            assert_eq!(v, f64::from(speed) / 100.0);
+            assert!((a - f64::from(pct) / 1000.0).abs() < 1e-10);
+        }
+        let mut last = (0.0, 0.0);
+        for sensation in -100..=100 {
+            let caps = motion_caps((f64::from(sensation as f32 / 100.0) + 1.0) / 2.0);
+            assert!(caps.0 >= last.0 && caps.1 >= last.1);
+            last = caps;
+        }
+    }
 
     #[test]
     fn recovers_both_ways_without_replaying_the_gap() {
