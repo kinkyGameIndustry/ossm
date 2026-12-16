@@ -68,9 +68,9 @@ impl MotionSender {
         self.send_state(StateCommand::Pause).await
     }
 
-    /// Brake and forget the last drag target, including any interrupted recovery.
-    pub async fn end_manual(&self) -> StateResponse {
-        self.send_state(StateCommand::EndManual).await
+    /// Brake and discard the Torque target before another pattern or manual control takes over.
+    pub async fn end_torque(&self) -> StateResponse {
+        self.send_state(StateCommand::EndTorque).await
     }
 
     pub async fn resume(&self) -> StateResponse {

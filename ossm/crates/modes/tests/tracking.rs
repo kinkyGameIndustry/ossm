@@ -3,6 +3,9 @@ use embassy_time::{Duration, MockDriver, Timer};
 use ossm::{
     Board, MotionChannels, MotionCommand, MotionLimits, MotionPhase, StateResponse, tracking,
 };
+use pattern_engine::{
+    AnyPattern, EnginePhase, PatternEngine, PatternEvent, PatternUpdate, pattern_list,
+};
 use std::{
     cell::Cell,
     pin::pin,
@@ -13,6 +16,7 @@ use std::{
 struct Drive {
     enabled: Cell<bool>,
     actual: Cell<f64>,
+    reads: Cell<usize>,
     command: Cell<f64>,
     jammed: Cell<bool>,
     torque: Cell<f64>,
@@ -51,6 +55,7 @@ impl Board for &Drive {
         Ok(self.actual.get())
     }
     async fn feedback(&mut self, _: bool) -> Result<Option<(f64, Option<f32>)>, ()> {
+        self.reads.set(self.reads.get() + 1);
         Ok(Some((self.actual.get(), Some(0.3))))
     }
     async fn recovery_limits(&mut self, limits: Option<(f64, f64)>) -> Result<(), ()> {
@@ -73,11 +78,69 @@ fn slip_recovery_stop_and_blocked_restart() {
         0.01,
     );
     let mut cx = Context::from_waker(Waker::noop());
+    let (runner, _, patterns) = Box::leak(Box::new(PatternEngine::new())).split();
+    let mut engine = pin!(runner.run(&tx, AnyPattern::all_builtin(), embassy_time::Delay));
     let mut test = pin!(async {
         assert!(tracking::configure(tracking::Settings {
             output_pct: 40,
             ..tracking::Settings::DEFAULT
         }));
+
+        // Exercise the real pattern registry. Even with a lowered Torque ceiling,
+        // other patterns and drag control must never poll the encoder or inherit it.
+        let index = |name| pattern_list().iter().position(|p| p.name == name).unwrap();
+        let torque = index("Torque");
+        let simple = index("Simple Stroke");
+        let sender = &patterns;
+        let wait_for = |phase| async move {
+            for _ in 0..200 {
+                if sender.phase() == phase {
+                    return;
+                }
+                Timer::after_millis(10).await;
+            }
+            panic!("expected {phase:?}, saw {:?}", sender.phase());
+        };
+        for (i, pattern) in pattern_list().iter().enumerate() {
+            if i == torque {
+                continue;
+            }
+            patterns.update(PatternUpdate::Speed(0.8)).unwrap();
+            patterns.send(PatternEvent::Play(i));
+            wait_for(EnginePhase::Playing(i)).await;
+            Timer::after_millis(800).await;
+            assert_eq!(drive.reads.get(), 0, "{}", pattern.name);
+            if pattern.name != "None" {
+                assert_eq!(drive.torque.get(), 1.0, "{}", pattern.name);
+            }
+            patterns.send(PatternEvent::Stop);
+            wait_for(EnginePhase::Idle).await;
+        }
+        for manual in [false, true] {
+            patterns.update(PatternUpdate::Speed(0.2)).unwrap();
+            patterns.send(PatternEvent::Play(torque));
+            wait_for(EnginePhase::Playing(torque)).await;
+            let before = drive.reads.get();
+            Timer::after_millis(250).await;
+            assert!(drive.reads.get() > before);
+            assert_eq!(drive.torque.get(), 0.4);
+            if manual {
+                patterns.send(PatternEvent::Pause);
+                wait_for(EnginePhase::Paused(torque)).await;
+                patterns.move_to(0.3);
+                wait_for(EnginePhase::Manual).await;
+            } else {
+                patterns.send(PatternEvent::Play(simple));
+                wait_for(EnginePhase::Playing(simple)).await;
+            }
+            let reads = drive.reads.get();
+            Timer::after_millis(500).await;
+            assert_eq!(drive.reads.get(), reads);
+            assert_eq!(drive.torque.get(), 1.0);
+            assert_eq!(ossm::fault::raised(), None);
+            patterns.send(PatternEvent::Stop);
+            wait_for(EnginePhase::Idle).await;
+        }
         let start = || async {
             assert_eq!(tx.enable().await, StateResponse::Completed);
             assert_eq!(tx.home().await, StateResponse::Completed);
@@ -88,7 +151,7 @@ fn slip_recovery_stop_and_blocked_restart() {
                 position: 0.8,
                 speed: 0.2,
                 jerk: 0.5,
-                torque: None,
+                torque: Some(0.7),
                 retarget: false,
                 acceleration: None,
                 arrival_velocity: 0.0,
@@ -120,7 +183,7 @@ fn slip_recovery_stop_and_blocked_restart() {
         assert_eq!(tx.disable().await, StateResponse::Completed);
         assert!(!drive.enabled.get());
         start().await;
-        assert_eq!(tx.end_manual().await, StateResponse::Fault);
+        assert_eq!(tx.end_torque().await, StateResponse::Fault);
         assert!(!drive.enabled.get());
         start().await;
         drive.jammed.set(true);
@@ -130,11 +193,12 @@ fn slip_recovery_stop_and_blocked_restart() {
         assert_eq!(ossm::fault::raised(), Some(ossm::fault::Fault::Tracking));
         assert_eq!(tx.enable().await, StateResponse::Fault);
     });
-    for _ in 0..2000 {
+    for _ in 0..6000 {
         assert!(matches!(
             pin!(controller.update()).as_mut().poll(&mut cx),
             std::task::Poll::Ready(Ok(()))
         ));
+        assert!(engine.as_mut().poll(&mut cx).is_pending());
         if test.as_mut().poll(&mut cx).is_ready() {
             return;
         }

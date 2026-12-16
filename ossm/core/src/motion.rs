@@ -44,7 +44,7 @@ enum MotionState {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum StopReason {
     Pause,
-    EndManual,
+    EndTorque,
     Disable,
     Home,
 }
@@ -217,12 +217,12 @@ impl<'a, B: Board> MotionController<'a, B> {
         }
         if let Err(e) = self.board.tick().await {
             log::error!("Board tick fault: {:?}", e);
-            self.tracking_fault().await;
+            self.drive_fault(crate::fault::Fault::MotorUnresponsive).await;
             return Err(e);
         }
 
         if let Err(e) = self.advance_motion().await {
-            self.tracking_fault().await;
+            self.drive_fault(crate::fault::Fault::MotorUnresponsive).await;
             return Err(e);
         }
 
@@ -249,11 +249,11 @@ impl<'a, B: Board> MotionController<'a, B> {
             return Ok(());
         }
         // A stop must never run the old braking trajectory from before a slip.
-        if matches!(cmd, StateCommand::EndManual | StateCommand::Disable) {
+        if matches!(cmd, StateCommand::EndTorque | StateCommand::Disable) {
             let _ = self.channels.move_cmd.try_receive();
         }
         if self.recovery.is_some() && matches!(cmd,
-            StateCommand::Pause | StateCommand::EndManual | StateCommand::Disable | StateCommand::Home
+            StateCommand::Pause | StateCommand::EndTorque | StateCommand::Disable | StateCommand::Home
         ) {
             self.channels.move_resp.signal(Err(Cancelled));
             self.disable().await;
@@ -321,10 +321,16 @@ impl<'a, B: Board> MotionController<'a, B> {
                 }
             }
 
-            (MotionState::Moving, StateCommand::EndManual) => {
-                self.stop(StopReason::EndManual);
+            (MotionState::Moving, StateCommand::EndTorque) => {
+                self.stop(StopReason::EndTorque);
             }
-            (MotionState::Ready, StateCommand::EndManual) => self.respond(StateResponse::Completed),
+            (MotionState::Stopping(StopReason::Pause), StateCommand::EndTorque) => {
+                self.state = MotionState::Stopping(StopReason::EndTorque);
+            }
+            (MotionState::Paused, StateCommand::EndTorque) => self.finish_torque(),
+            (MotionState::Ready | MotionState::PostHome, StateCommand::EndTorque) => {
+                self.respond(StateResponse::Completed);
+            }
             (MotionState::Moving, StateCommand::Pause) => {
                 self.stop(StopReason::Pause);
                 self.respond(StateResponse::Completed);
@@ -387,15 +393,18 @@ impl<'a, B: Board> MotionController<'a, B> {
         }
     }
 
-    async fn tracking_fault(&mut self) {
-        crate::fault::raise(crate::fault::Fault::Tracking);
+    async fn drive_fault(&mut self, reason: crate::fault::Fault) {
+        crate::fault::raise(reason);
         // Cancel pending commands as well as stopping the physical drive.
         self.disable_pending = self.board.disable().await.is_err();
         self.enter_fault();
     }
 
     async fn advance_motion(&mut self) -> Result<(), B::Error> {
-        if matches!(self.state, MotionState::Disabled | MotionState::Enabled | MotionState::PostHome) {
+        // Only Torque issues moves with an explicit output fraction. In particular,
+        // never poll the drive in Ready, during homing, or for ordinary moves.
+        if self.target.and_then(|t| t.torque).is_none() {
+            self.feedback = None;
             return self.tick().await;
         }
         let sample_current = self.updates % 20 == 0 && self.recovery.is_none();
@@ -407,7 +416,7 @@ impl<'a, B: Board> MotionController<'a, B> {
         let min = self.limits.min_position_mm;
         let max = self.limits.max_position_mm;
         if !actual.is_finite() || actual < min - 2.0 || actual > max + 2.0 {
-            self.tracking_fault().await;
+            self.drive_fault(crate::fault::Fault::Tracking).await;
             return Ok(());
         }
         let now = embassy_time::Instant::now().as_micros();
@@ -423,7 +432,7 @@ impl<'a, B: Board> MotionController<'a, B> {
             // No autonomous correction at rest, while pausing or on a large displacement.
             let Some(target) = self.target.filter(|t| self.state == MotionState::Moving
                 && t.velocity >= 1.0 && error.abs() <= 30.0) else {
-                self.tracking_fault().await;
+                self.drive_fault(crate::fault::Fault::Tracking).await;
                 return Ok(());
             };
             let speed = f64::from(cfg.speed_mm_s).min(target.velocity);
@@ -442,7 +451,7 @@ impl<'a, B: Board> MotionController<'a, B> {
             return self.tick().await;
         };
         match recovery.advance(actual, now, cfg.stall_ms) {
-            Step::Blocked => self.tracking_fault().await,
+            Step::Blocked => self.drive_fault(crate::fault::Fault::Tracking).await,
             Step::Follow => {
                 self.board.set_position(recovery.command).await?;
                 self.commanded_mm = recovery.command;
@@ -538,7 +547,7 @@ impl<'a, B: Board> MotionController<'a, B> {
 
         if result == RuckigResult::Finished {
             match self.state {
-                MotionState::Stopping(StopReason::EndManual) => self.finish_manual(),
+                MotionState::Stopping(StopReason::EndTorque) => self.finish_torque(),
                 MotionState::Stopping(StopReason::Pause) => {
                     self.transition(MotionState::Paused);
                 }
@@ -583,7 +592,7 @@ impl<'a, B: Board> MotionController<'a, B> {
         self.input.target_velocity[0] = 0.0;
         self.input.minimum_duration = None;
         match self.state {
-            MotionState::Stopping(StopReason::EndManual) => self.finish_manual(),
+            MotionState::Stopping(StopReason::EndTorque) => self.finish_torque(),
             MotionState::Stopping(StopReason::Pause) => self.transition(MotionState::Paused),
             MotionState::Stopping(StopReason::Disable) => {
                 self.disable().await;
@@ -848,7 +857,7 @@ impl<'a, B: Board> MotionController<'a, B> {
         if let Err(e) = self.board.disable().await {
             log::error!("Board disable failed: {:?}", e);
             self.disable_pending = true;
-            crate::fault::raise(crate::fault::Fault::Tracking);
+            crate::fault::raise(crate::fault::Fault::MotorUnresponsive);
         }
         self.input.control_interface = ControlInterface::Position;
         self.target = None;
@@ -875,7 +884,7 @@ impl<'a, B: Board> MotionController<'a, B> {
         self.transition(MotionState::Stopping(reason));
     }
 
-    fn finish_manual(&mut self) {
+    fn finish_torque(&mut self) {
         self.input.control_interface = ControlInterface::Position;
         self.target = None;
         self.transition(MotionState::Ready);
@@ -902,7 +911,7 @@ impl<'a, B: Board> MotionController<'a, B> {
             MotionState::Stopping(StopReason::Pause) => {
                 self.channels.move_resp.signal(Err(Cancelled));
             }
-            MotionState::Stopping(StopReason::Disable | StopReason::Home | StopReason::EndManual) => {
+            MotionState::Stopping(StopReason::Disable | StopReason::Home | StopReason::EndTorque) => {
                 self.respond(StateResponse::Fault);
             }
             _ => {}
@@ -1040,13 +1049,13 @@ impl<'a, B: Board> MotionController<'a, B> {
 
     async fn apply_torque(&mut self) {
         let cap = f64::from(self.limits_config.output_pct) / 100.0;
-        let fraction = self.target.as_ref().and_then(|t| t.torque).unwrap_or(1.0).min(cap);
+        let fraction = self.target.and_then(|t| t.torque).map_or(1.0, |t| t.min(cap));
         if self.applied_torque == Some(fraction) {
             return;
         }
         if let Err(e) = self.board.set_torque(fraction).await {
             log::error!("Board set_torque failed: {:?}", e);
-            self.tracking_fault().await;
+            self.drive_fault(crate::fault::Fault::MotorUnresponsive).await;
         } else {
             self.applied_torque = Some(fraction);
         }
@@ -1149,8 +1158,11 @@ impl<'a, B: Board> MotionController<'a, B> {
         if matches!(new_state, MotionState::Disabled | MotionState::PostHome) {
             self.applied_torque = None;
         }
-        if new_state == MotionState::Disabled {
+        if matches!(new_state, MotionState::Disabled | MotionState::PostHome | MotionState::Ready) {
+            self.target = None;
             self.feedback = None;
+        }
+        if new_state == MotionState::Disabled {
             self.recovery = None;
             crate::homing::lost();
         }

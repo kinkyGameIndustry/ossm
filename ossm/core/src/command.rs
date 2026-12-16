@@ -60,7 +60,7 @@ pub enum StateCommand {
     Disable,
     Home,
     Pause,
-    EndManual,
+    EndTorque,
     Resume,
 }
 

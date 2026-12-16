@@ -277,10 +277,10 @@ Blinking red (green on WaveShare) LED repeats a group of blinks separated by a l
 
 | Blinks | Meaning |
 | --- | --- |
-| 1 | The motor did not respond during startup. Check motor power and wiring, then restart. |
+| 1 | The motor did not respond during startup or operation. Check motor power and wiring, then restart. |
 | 2 | The motor was configured for this firmware. Power cycle the motor and the board. |
 | 3 | The board could not set up its hardware. Check that the firmware matches the board, then restart. |
-| 4 | Tracking fault. The controller requested motor shutdown. Check for an obstruction or failed drive communication before restarting. |
+| 4 | Torque tracking fault. The controller requested motor shutdown. Check for an obstruction or failed drive communication before restarting. |
 
 🆕 With WiFi (the `websocket` feature), the RGB LED also shows the network. The machine's color
 always stays the main color: the WiFi and setup hints are short blips that only appear while the

@@ -206,6 +206,7 @@ impl PatternRunner {
                     state = follow_manual_target::<N>(engine, motion).await;
                 }
                 RunnerState::Playing(idx) => {
+                    let torque = matches!(patterns[idx], AnyPattern::Torque(_));
                     let mut ctx = PatternCtx::new(motion, pattern_state, delay.clone());
                     let pattern_fut = core::pin::pin!(patterns[idx].run(&mut ctx));
                     let mut pattern_fut = pattern_fut;
@@ -225,6 +226,23 @@ impl PatternRunner {
                                 if matches!(state, RunnerState::Playing(_)) {
                                     state = RunnerState::Idle;
                                     store_and_publish(engine, EnginePhase::Idle);
+                                }
+                                break;
+                            }
+                            // Finish Torque before changing modes, even for None (which
+                            // never sends a move). Never resume a paused Torque target
+                            // or transfer an active recovery to the next mode.
+                            Either::Second(event) if torque && (matches!(event, PatternEvent::Manual)
+                                || matches!(event, PatternEvent::Play(next) if next < N && next != idx)) => {
+                                let next = match event {
+                                    PatternEvent::Play(next) => RunnerState::Playing(next),
+                                    _ => RunnerState::Manual,
+                                };
+                                if motion.end_torque().await == StateResponse::Completed {
+                                    set_state(engine, &mut state, next);
+                                } else {
+                                    stop_motor(motion).await;
+                                    set_state(engine, &mut state, RunnerState::Idle);
                                 }
                                 break;
                             }
@@ -409,24 +427,17 @@ async fn follow_manual_target<const N: usize>(
                     set_phase(engine, RunnerState::Idle);
                     return RunnerState::Idle;
                 }
-                // Discard the drag target on pause or link loss. During recovery
-                // the controller disables the drive and requires homing again.
+                // Stop following; the last move comes to rest at its target
                 PatternEvent::Pause => {
-                    let next = if motion.end_manual().await == StateResponse::Completed {
-                        RunnerState::Ready
-                    } else {
-                        RunnerState::Idle
-                    };
-                    set_phase(engine, next);
-                    return next;
+                    if let Some(position) = glide.rest() {
+                        send_manual_move(engine, motion, position, 0.0);
+                    }
+                    set_phase(engine, RunnerState::Ready);
+                    return RunnerState::Ready;
                 }
                 _ => {}
             },
             Either3::Third(()) => {
-                if motion.state().phase == MotionPhase::Disabled {
-                    set_phase(engine, RunnerState::Idle);
-                    return RunnerState::Idle;
-                }
                 let now = embassy_time::Instant::now().as_micros() as f64 / 1e6;
                 // Within the set depth and stroke, as patterns are
                 let state = engine.state.try_get().unwrap_or(PatternState::DEFAULT);

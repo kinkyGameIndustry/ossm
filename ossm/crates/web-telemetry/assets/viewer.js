@@ -66,7 +66,7 @@ $("theme").onclick=()=>{
   root.classList.toggle("light"); renderTheme();
   try { localStorage.setItem("ossm-theme",root.classList.contains("light")?"light":"dark"); } catch {}
 };
-const titles={tracking:"Kracht en herstel",access:"OSSM koppelen",debug:"Debug",graphs:"Bewegingsgrafiek",options:"Instellingen",firmware:"Firmware"};
+const titles={tracking:"Torque · Kracht en herstel",access:"OSSM koppelen",debug:"Debug",graphs:"Bewegingsgrafiek",options:"Instellingen",firmware:"Firmware"};
 function openPanel(id) {
   $("heading").textContent=titles[id];
   for(const name of Object.keys(titles)) $(name+"Panel").hidden=id!==name;

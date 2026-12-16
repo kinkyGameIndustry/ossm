@@ -5,7 +5,7 @@ use core::sync::atomic::{AtomicU8, Ordering};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Fault {
-    /// The motor did not respond during setup.
+    /// The motor did not respond during setup or operation.
     MotorUnresponsive = 1,
     /// The motor accepted new settings that apply only after a power cycle.
     MotorPowerCycle = 2,

@@ -241,13 +241,13 @@ progress{width:100%;accent-color:var(--purple)}
   <button id="forget" class="secondary" hidden>Koppeling vergeten</button>
   <button id="reset" class="secondary">Preview herstellen</button>
   <h3>Patroon</h3><p id="patternDesc"></p>
-  <button class="secondary" id="tracking" hidden>Kracht en herstel</button>
+  <button class="secondary" id="tracking" hidden>Torque · Kracht en herstel</button>
   <button class="secondary" data-panel="graphs">Bewegingsgrafiek</button>
   <button class="secondary" data-panel="firmware">Firmware</button>
   <button class="secondary" data-panel="debug">Debug</button>
  </div>
  <form class="inside" id="trackingPanel" hidden>
-  <p>Deze limieten gelden voor alle patronen en handmatige bediening tot de OSSM herstart. Kalibratie gebruikt eigen limieten.</p>
+  <p>Deze limieten gelden alleen voor het patroon Torque, tot de OSSM herstart.</p>
   <label class="entry">Motoroutput (5–100%)<input name="output" type="number" inputmode="numeric" min="5" max="100" required></label>
   <label class="entry">Herstelsnelheid (5–40 mm/s)<input name="speed" type="number" inputmode="numeric" min="5" max="40" required></label>
   <label class="entry">Herstelversnelling (50–300 mm/s²)<input name="accel" type="number" inputmode="numeric" min="50" max="300" required></label>

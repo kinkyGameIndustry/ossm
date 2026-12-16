@@ -1198,7 +1198,7 @@ dependencies = [
 
 [[package]]
 name = "esp32s3"
-version = "2.2.8"
+version = "2.2.9"
 dependencies = [
  "ble-remote",
  "crc",

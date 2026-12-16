@@ -516,18 +516,21 @@ ws.onmessage = (ev) => {
 
 ## Position feedback and recovery
 
-On the RS485 build, **Instellingen → Kracht en herstel** adjusts the drive output ceiling
+On the RS485 build, **Instellingen → Torque · Kracht en herstel** adjusts the drive output ceiling
 (5–100%), recovery speed (5–40 mm/s), acceleration (50–300 mm/s²), following error
 (2–10 mm) and timeout without progress (250–1000 ms). The example above shows the
-defaults applied at every restart. The lower of the pattern limit and the ceiling
-applies during ordinary moves. Homing uses its own settings. The drive reports supply
+defaults applied at every restart. These settings, feedback polling and recovery
+apply only to the Torque pattern. Its output uses the lower of the pattern limit
+and the configured ceiling. Other patterns, manual control and homing are unaffected.
+Leaving Torque brakes the current move. Switching during recovery disables the
+motor and returns to idle. The drive reports supply
 current and position. Force at the rod is not measured.
 
 The controller compares feedback with the previous command. During a slip it cancels
 pending plans, limits the drive and returns gradually to the last setpoint. It limits
 command lead to 1 mm during recovery. Stop or Pause during recovery disables the motor.
-An excessive deviation, lost feedback, renewed displacement or a stalled recovery
-triggers a latched tracking fault. Check the drive and clear the obstruction before
+An excessive deviation, renewed displacement or a stalled recovery triggers
+a latched tracking fault. A failed drive transaction reports motor_unresponsive. Check the drive and clear the obstruction before
 restarting. Recovery also has a five-second timeout. A deviation at rest or while
 braking results in shutdown instead of automatic motion.
 
