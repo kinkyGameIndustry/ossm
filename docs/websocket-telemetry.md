@@ -107,8 +107,11 @@ see [Status LED colors](../README.md#status-led-colors).
 Storing pauses the motion controller for a few tens of milliseconds, which is why it never
 happens while the machine moves.
 
-A BLE session that only changes the WiFi does not stop the machine when it ends. Sessions that
-sent commands still do.
+A BLE session used only for WiFi setup can disconnect without interrupting motion.
+When a controlling BLE, M5 or Live connection is lost, the pattern mode requests a pause.
+If the mode does not acknowledge the loss within 100 ms, the supervisor switches to
+Idle and disables the motor. In Live, selecting a different pattern while paused
+leaves the machine paused until you press **Start**.
 
 ### Finding The Machine
 

@@ -52,6 +52,22 @@ async function live(browser, fixed) {
   assert.equal(await saved(),"000032");
   await page.reload();
   await visible("stop");
+  await click("toggle");
+  await page.waitForSelector("#state:text('In beweging')");
+  await click("toggle");
+  await page.waitForSelector("#state:text('Gepauzeerd')");
+  await page.waitForSelector("#toggle:text('Hervat')");
+  await page.selectOption("#pattern","1");
+  await page.waitForSelector("#toggle:text('Start')");
+  // Allow another state message from the mock to arrive before starting.
+  await page.waitForTimeout(500);
+  assert.equal(await page.textContent("#state"), "Gepauzeerd");
+  assert.equal(await page.inputValue("#pattern"), "1");
+  await click("toggle");
+  await page.waitForSelector("#state:text('In beweging')");
+  assert.equal(await page.inputValue("#pattern"), "1");
+  await click("stop");
+  await page.waitForSelector("#state:text('Gestopt')");
   await click("preview");
   await page.waitForFunction(() => /^\d/.test(document.querySelector("#stN").textContent));
   await click("graphs");

@@ -148,7 +148,8 @@ function playPauseAction() {
     case "homing":
       return {type: "pause", label: "Pauze"};
     case "paused":
-      return {type: "resume", label: "Hervat"};
+      return S.selected != null && S.selected !== S.device.pattern
+        ? {type: "play", label: "Start"} : {type: "resume", label: "Hervat"};
     default:
       return null;
   }
@@ -230,7 +231,7 @@ $("pattern").onchange = e => {
   if (S.mode === "live") {
     // Switches the running pattern; otherwise Play starts it
     S.selected = idx;
-    if (S.device.engine === "playing" || S.device.engine === "paused") send({type: "play", pattern: idx});
+    if (S.device.engine === "playing") send({type: "play", pattern: idx});
   } else {
     S.preview.pattern = idx;
   }

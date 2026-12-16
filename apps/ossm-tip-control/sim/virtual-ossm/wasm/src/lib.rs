@@ -138,19 +138,19 @@ impl VirtualOssm {
     }
 
     pub fn set_speed(&self, value: f64) {
-        self.patterns.update(PatternUpdate::Speed(value));
+        let _ = self.patterns.update(PatternUpdate::Speed(value));
     }
 
     pub fn set_depth(&self, value: f64) {
-        self.patterns.update(PatternUpdate::Depth(value));
+        let _ = self.patterns.update(PatternUpdate::Depth(value));
     }
 
     pub fn set_stroke(&self, value: f64) {
-        self.patterns.update(PatternUpdate::Stroke(value));
+        let _ = self.patterns.update(PatternUpdate::Stroke(value));
     }
 
     pub fn set_sensation(&self, value: f64) {
-        self.patterns.update(PatternUpdate::Sensation(value));
+        let _ = self.patterns.update(PatternUpdate::Sensation(value));
     }
 
     // ---- Pattern engine ----

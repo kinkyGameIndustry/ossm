@@ -16,13 +16,15 @@ use embassy_sync::{
 use embassy_time::{Duration, Instant, Ticker, Timer};
 use heapless::{String, Vec};
 use log::{debug, info, warn};
+use modes::{ModeKey, OssmMode, PatternAction, Rejected};
 use ossm::{MotionObserver, MotionPhase, MotionSampleSubscriber};
 use pattern_engine::{
-    EnginePhase, PatternEvent, PatternSender, PatternState, PatternUpdate, pattern_list,
+    EnginePhase, PatternEvent, PatternState, PatternUpdate, pattern_list,
 };
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
 
+use crate::WebRemote;
 use crate::control::{self, Command};
 use crate::secure::{self, Cipher, PROOF_LENGTH, SALT_LENGTH, TAG_LENGTH};
 use crate::update;
@@ -136,7 +138,7 @@ pub async fn connection_task(
     id: usize,
     stack: Stack<'static>,
     motion: MotionObserver,
-    patterns: &'static PatternSender,
+    remote: &'static WebRemote,
     info: MachineInfo,
     security: Security,
 ) {
@@ -157,12 +159,12 @@ pub async fn connection_task(
             continue;
         }
 
-        let remote = socket.remote_endpoint();
-        debug!("[web {}] connection from {:?}", id, remote);
+        let endpoint = socket.remote_endpoint();
+        debug!("[web {}] connection from {:?}", id, endpoint);
 
-        match handle_connection(&mut socket, &motion, patterns, &info, id, &security).await {
+        match handle_connection(&mut socket, &motion, remote, &info, id, &security).await {
             Ok(()) | Err(ServerError::Closed) => {}
-            Err(err) => info!("[web {}] connection {:?} ended: {:?}", id, remote, err),
+            Err(err) => info!("[web {}] connection {:?} ended: {:?}", id, endpoint, err),
         }
 
         socket.close();
@@ -175,7 +177,7 @@ pub async fn connection_task(
 async fn handle_connection(
     socket: &mut TcpSocket<'_>,
     motion: &MotionObserver,
-    patterns: &PatternSender,
+    remote: &WebRemote,
     info: &MachineInfo,
     id: usize,
     security: &Security,
@@ -296,7 +298,7 @@ async fn handle_connection(
             controlling: Cell::new(false),
             last_message: Cell::new(Instant::now()),
         };
-        let result = run_websocket(socket, samples, motion, patterns, info, security, &session).await;
+        let result = run_websocket(socket, samples, motion, remote, info, security, &session).await;
         info!("Telemetry client disconnected ({:?})", socket.remote_endpoint());
         return result;
     }
@@ -494,7 +496,7 @@ async fn run_websocket(
     socket: &mut TcpSocket<'_>,
     mut samples: MotionSampleSubscriber,
     motion: &MotionObserver,
-    patterns: &PatternSender,
+    remote: &WebRemote,
     info: &MachineInfo,
     security: &Security,
     session: &Session,
@@ -558,8 +560,8 @@ async fn run_websocket(
     // stuck on a slow network must not delay pausing a quiet controller
     let reading = async {
         match select(
-            read_loop(&mut reader, &mut receive, &pong, session, patterns, motion, security.random, &replies),
-            heartbeat_loop(session, patterns, &replies),
+            read_loop(&mut reader, &mut receive, &pong, session, remote, motion, security.random, &replies),
+            heartbeat_loop(session, remote, &replies),
         )
         .await
         {
@@ -569,16 +571,16 @@ async fn run_websocket(
     };
     let result = select(
         reading,
-        write_loop(&mut writer, &mut send, &mut samples, motion, patterns, &pong, session, &replies),
+        write_loop(&mut writer, &mut send, &mut samples, motion, remote, &pong, session, &replies),
     )
     .await;
     CLIENTS.fetch_sub(1, Ordering::Relaxed);
 
     // A controlling client that disconnects pauses the machine: it stops
     // moving but stays homed, so the next controller can resume
-    if session.controlling.get() {
+    if control::controller() == Some(session.id) {
         warn!("Controlling client disconnected, pausing");
-        patterns.send(PatternEvent::Pause);
+        remote.lost().await;
         control::release(session.id);
         session.controlling.set(false);
     }
@@ -739,7 +741,7 @@ async fn read_loop(
     receive: &mut Cipher,
     pong: &PongSignal,
     session: &Session,
-    patterns: &PatternSender,
+    remote: &WebRemote,
     motion: &MotionObserver,
     random: fn(&mut [u8]),
     replies: &Replies,
@@ -754,7 +756,7 @@ async fn read_loop(
             OPCODE_BINARY if frame.complete => {
                 // Every message must decrypt, in order
                 let text = receive.open(&mut payload).ok_or(ServerError::Unauthorized)?;
-                handle_message(text, session, patterns, motion, random, replies).await?;
+                handle_message(text, session, remote, motion, random, replies).await?;
             }
             OPCODE_BINARY => return Err(ServerError::Protocol("message too large")),
             OPCODE_TEXT | OPCODE_CONTINUATION => {
@@ -779,7 +781,7 @@ async fn reply_surely(replies: &Replies, text: &str) {
 /// so the client can resume after a hiccup).
 async fn heartbeat_loop(
     session: &Session,
-    patterns: &PatternSender,
+    remote: &WebRemote,
     replies: &Replies,
 ) -> core::convert::Infallible {
     let mut ticker = Ticker::every(Duration::from_millis(HEARTBEAT_CHECK_INTERVAL_MS));
@@ -789,9 +791,11 @@ async fn heartbeat_loop(
             && Instant::now() - session.last_message.get() > control::HEARTBEAT_TIMEOUT
         {
             warn!("Controlling client {} went quiet, pausing", session.id);
-            patterns.send(PatternEvent::Pause);
-            control::release(session.id);
+            // Reject late commands while the mode acknowledges the pause.
+            // Keep the slot reserved until then, even if the socket closes.
             session.controlling.set(false);
+            remote.lost().await;
+            control::release(session.id);
             reply(replies, r#"{"type":"control","state":"lost"}"#);
         }
     }
@@ -810,7 +814,7 @@ fn reply(replies: &Replies, text: &str) {
 async fn handle_message(
     payload: &[u8],
     session: &Session,
-    patterns: &PatternSender,
+    remote: &WebRemote,
     motion: &MotionObserver,
     random: fn(&mut [u8]),
     replies: &Replies,
@@ -830,7 +834,8 @@ async fn handle_message(
                 return Ok(());
             };
             if control::code_matches(&expected, code) {
-                if control::take(session.id) {
+                let revoking = !session.controlling.get() && control::controller() == Some(session.id);
+                if !revoking && control::take(session.id) {
                     session.controlling.set(true);
                     info!("Client {} controls the machine", session.id);
                     // Waits for room: a dropped "ok" left the client thinking
@@ -886,41 +891,54 @@ async fn handle_message(
                 }
             }
         }
-        Command::Play(pattern) if pattern < pattern_list().len() => {
-            patterns.send(PatternEvent::Play(pattern));
+        Command::Play(pattern) if pattern >= pattern_list().len() => {
+            reply(replies, r#"{"type":"error","message":"unknown pattern"}"#);
         }
-        Command::Play(_) => reply(replies, r#"{"type":"error","message":"unknown pattern"}"#),
-        Command::Pause => patterns.send(PatternEvent::Pause),
-        Command::Resume => patterns.send(PatternEvent::Resume),
-        Command::Stop => patterns.send(PatternEvent::Stop),
-        // Homes first if needed; motion limits apply as for patterns
-        Command::Move(position) => patterns.move_to(position),
-        Command::Set {
-            speed,
-            depth,
-            stroke,
-            sensation,
-            acceleration,
-        } => {
-            if let Some(value) = acceleration {
-                pattern_engine::set_manual_acceleration(value);
-            }
-            // Clamped to their ranges by the pattern engine
-            if let Some(value) = speed {
-                patterns.update(PatternUpdate::Speed(value));
-            }
-            if let Some(value) = depth {
-                patterns.update(PatternUpdate::Depth(value));
-            }
-            if let Some(value) = stroke {
-                patterns.update(PatternUpdate::Stroke(value));
-            }
-            if let Some(value) = sensation {
-                patterns.update(PatternUpdate::Sensation(value));
+        command => {
+            if let Err(reason) = forward_command(remote, command).await {
+                warn!("Web command rejected: {:?}", reason);
+                reply(replies, r#"{"type":"error","message":"command rejected"}"#);
             }
         }
     }
     Ok(())
+}
+
+/// BLE can leave the machine in the built-in Idle mode. Only a new
+/// target, pattern or setting should enter pattern mode again. Leave
+/// recovery OTA and diagnostics available even if no mode is running.
+async fn forward_command(remote: &WebRemote, command: Command<'_>) -> Result<(), Rejected> {
+    if matches!(command, Command::Play(_) | Command::Move(_) | Command::Set { .. })
+        && remote.status().mode == ModeKey::Idle
+    {
+        if ossm::fault::raised().is_some() {
+            return Err(Rejected::NotAccepted);
+        }
+        remote.switch(OssmMode::Patterns).await?;
+    }
+    match command {
+        Command::Play(pattern) => remote.send(PatternEvent::Play(pattern)).await,
+        Command::Pause => remote.send(PatternEvent::Pause).await,
+        Command::Resume => remote.send(PatternEvent::Resume).await,
+        Command::Stop if remote.status().mode == ModeKey::Idle => Ok(()),
+        Command::Stop => remote.send(PatternEvent::Stop).await,
+        Command::Move(position) => remote.send(PatternAction::Move(position)).await,
+        Command::Set { speed, depth, stroke, sensation, acceleration } => {
+            if let Some(value) = acceleration {
+                remote.send(PatternAction::ManualAcceleration(value)).await?;
+            }
+            for update in [
+                speed.map(PatternUpdate::Speed),
+                depth.map(PatternUpdate::Depth),
+                stroke.map(PatternUpdate::Stroke),
+                sensation.map(PatternUpdate::Sensation),
+            ].into_iter().flatten() {
+                remote.send(update).await?;
+            }
+            Ok(())
+        }
+        _ => Err(Rejected::NotAccepted),
+    }
 }
 
 /// Streams motion samples, pattern state and machine status to the client
@@ -930,7 +948,7 @@ async fn write_loop(
     send: &mut Cipher,
     samples: &mut MotionSampleSubscriber,
     motion: &MotionObserver,
-    patterns: &PatternSender,
+    remote: &WebRemote,
     pong: &PongSignal,
     session: &Session,
     replies: &Replies,
@@ -966,7 +984,8 @@ async fn write_loop(
                 debug!("Telemetry client lagging, skipped {} samples", missed);
             }
             Either4::Second(()) => {
-                let current = (patterns.phase(), patterns.state());
+                let status = remote.status();
+                let current = (status.engine, status.pattern);
                 ticks_since_state = ticks_since_state.saturating_add(1);
                 if last_state != Some(current) || ticks_since_state >= resend_every {
                     json::state(current.0, &current.1, &mut message);

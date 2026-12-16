@@ -26,7 +26,8 @@ use esp_radio::wifi::{
 use heapless::String;
 use log::{error, info, warn};
 use ossm::motion::{MotionObserver, MotionPhase};
-use pattern_engine::PatternSender;
+use ossm::OssmMode;
+use ossm::platform::RemoteHandle;
 use web_telemetry::{AccessKey, MachineInfo, Security};
 
 use crate::mk_static;
@@ -138,7 +139,7 @@ pub fn start(
     spawner: &Spawner,
     network: Network,
     motion: MotionObserver,
-    patterns: &'static PatternSender,
+    remote: &'static RemoteHandle<OssmMode>,
     info: MachineInfo,
 ) {
     let mut dhcp = DhcpConfig::default();
@@ -193,7 +194,7 @@ pub fn start(
         random: fill_random,
         change_code: if fixed_control_code().is_some() { None } else { Some(change_code) },
     };
-    web_telemetry::start(spawner, stack, motion, patterns, info, HOSTNAME, security);
+    web_telemetry::start(spawner, stack, motion, remote, info, HOSTNAME, security);
 }
 
 /// The WebSocket access key: `OSSM_WS_KEY` from the build, else the stored

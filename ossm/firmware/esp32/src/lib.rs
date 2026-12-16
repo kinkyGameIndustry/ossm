@@ -36,9 +36,9 @@ use esp_hal::{
 use esp_rtos::embassy::InterruptExecutor;
 use log::info;
 use ossm::motion::{MechanicalConfig, MotionController, MotionLimits, MotionObserver};
-use ossm::OssmMode;
-use ossm::platform::{Fault, Hardware, Platform};
-use pattern_engine::{PatternObserver, PatternSender};
+use ossm::platform::{Fault, Hardware, Platform, RemoteId, Remotes, Scope};
+use ossm::{OssmMode, PatternInput};
+use pattern_engine::PatternObserver;
 use static_cell::StaticCell;
 
 extern crate alloc;
@@ -180,8 +180,9 @@ where
         indicator::start(&self.spawner, self.indicator.take(), motion, patterns);
     }
 
-    fn start_remotes(&mut self, patterns: &'static PatternSender, _limits: &MotionLimits) {
+    fn start_remotes(&mut self, remotes: Remotes<OssmMode>, _limits: &MotionLimits) {
         let bt = self.bt.take().expect("start_remotes runs once");
-        radio::start(&self.spawner, bt, patterns);
+        let radr = remotes.handle(RemoteId::Radr, Scope::new().sends::<PatternInput>().switches_modes());
+        radio::start(&self.spawner, bt, radr);
     }
 }

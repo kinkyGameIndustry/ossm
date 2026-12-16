@@ -69,9 +69,7 @@ const MANUAL_REST_AFTER: f64 = 0.15;
 /// paused, so its earlier velocity is no longer used.
 const MANUAL_HAND_PAUSE_SECS: f64 = 0.35;
 
-/// How often a pause or resume the motion controller could not take yet is
-/// tried again: a pause between two moves (the motor is not moving), or a
-/// resume while the motor is still slowing down for the pause.
+/// Poll interval while the motor is still slowing down for a pause.
 const PAUSE_RETRY_INTERVAL: Duration = Duration::from_millis(50);
 
 /// What to do once homing is done.
@@ -211,131 +209,75 @@ impl PatternRunner {
                     let mut ctx = PatternCtx::new(motion, pattern_state, delay.clone());
                     let pattern_fut = core::pin::pin!(patterns[idx].run(&mut ctx));
                     let mut pattern_fut = pattern_fut;
+                    // While paused the pattern is not polled, so it issues no
+                    // moves, whether or not the motor was mid-move.
                     let mut paused = false;
-                    // A pause (true) or resume (false) the motion controller
-                    // could not take yet; tried again until it can. Giving up
-                    // instead left the engine idle with the motor still
-                    // enabled, so Play had to home again.
-                    let mut wanted: Option<bool> = None;
-                    let mut retry = Ticker::every(PAUSE_RETRY_INTERVAL);
 
                     loop {
-                        let waiting = wanted.is_some();
-                        let result = select::select3(
-                            pattern_fut.as_mut(),
-                            next_event(engine),
-                            async {
-                                if waiting {
-                                    retry.next().await
-                                } else {
-                                    core::future::pending::<()>().await
-                                }
-                            },
-                        )
-                        .await;
+                        let result = if paused {
+                            Either::Second(next_event(engine).await)
+                        } else {
+                            select::select(pattern_fut.as_mut(), next_event(engine)).await
+                        };
 
                         match result {
-                            Either3::First(_result) => {
+                            Either::First(_result) => {
                                 if matches!(state, RunnerState::Playing(_)) {
                                     state = RunnerState::Idle;
                                     store_and_publish(engine, EnginePhase::Idle);
                                 }
                                 break;
                             }
-                            Either3::Third(()) => match wanted {
-                                Some(true) => match motion.state().phase {
-                                    MotionPhase::Paused => {
-                                        paused = true;
-                                        wanted = None;
+                            Either::Second(event) => match event {
+                                PatternEvent::Pause if !paused => {
+                                    if !pause_motion(motion).await {
+                                        log::error!("Pause failed, stopping engine");
+                                        stop_motor(motion).await;
+                                        state = RunnerState::Idle;
+                                        store_and_publish(engine, EnginePhase::Idle);
+                                        break;
                                     }
-                                    MotionPhase::Moving => {
-                                        if motion.pause().await == StateResponse::Completed {
-                                            paused = true;
-                                            wanted = None;
-                                        }
-                                    }
-                                    // Between moves or slowing down: try again
-                                    _ => {}
-                                },
-                                Some(false) => match motion.state().phase {
-                                    MotionPhase::Paused => {
-                                        if motion.resume().await == StateResponse::Completed {
-                                            paused = false;
-                                            wanted = None;
-                                        }
-                                    }
-                                    MotionPhase::Stopping => {}
-                                    _ => {
-                                        paused = false;
-                                        wanted = None;
-                                    }
-                                },
-                                None => {}
-                            },
-                            Either3::Second(event) => match event {
-                                PatternEvent::Pause => {
-                                    if !paused && wanted != Some(true) {
-                                        match motion.pause().await {
-                                            StateResponse::Completed => {
-                                                paused = true;
-                                                wanted = None;
-                                            }
-                                            // Not moving right now: pause the next move
-                                            StateResponse::InvalidTransition => wanted = Some(true),
-                                            _ => {
-                                                log::error!("Pause failed, stopping engine");
-                                                stop_motor(motion).await;
-                                                state = RunnerState::Idle;
-                                                store_and_publish(engine, EnginePhase::Idle);
-                                                break;
-                                            }
-                                        }
-                                        store_and_publish(engine, EnginePhase::Paused(idx));
-                                    }
+                                    paused = true;
+                                    store_and_publish(engine, EnginePhase::Paused(idx));
                                 }
-                                PatternEvent::Resume => {
-                                    if wanted == Some(true) {
-                                        // The pause was not taken yet: forget it
-                                        wanted = None;
-                                    } else if paused {
-                                        match motion.resume().await {
-                                            StateResponse::Completed => {
-                                                paused = false;
-                                                wanted = None;
-                                            }
-                                            // Still slowing down for the pause
-                                            StateResponse::InvalidTransition => wanted = Some(false),
-                                            _ => {
-                                                log::error!("Resume failed, stopping engine");
-                                                stop_motor(motion).await;
-                                                state = RunnerState::Idle;
-                                                store_and_publish(engine, EnginePhase::Idle);
-                                                break;
-                                            }
-                                        }
-                                    }
-                                    store_and_publish(engine, EnginePhase::Playing(idx));
-                                }
-                                PatternEvent::Manual => {
-                                    // A paused motion controller would not take new moves
-                                    if (paused || wanted.is_some())
-                                        && !resume_when_paused(motion).await
-                                    {
+                                PatternEvent::Resume if paused => {
+                                    if !resume_when_paused(motion).await {
                                         log::error!("Resume failed, stopping engine");
                                         stop_motor(motion).await;
                                         state = RunnerState::Idle;
                                         store_and_publish(engine, EnginePhase::Idle);
                                         break;
                                     }
-                                    state = RunnerState::Manual;
-                                    store_and_publish(engine, EnginePhase::Manual);
+                                    paused = false;
+                                    store_and_publish(engine, EnginePhase::Playing(idx));
+                                }
+                                PatternEvent::Manual => {
+                                    if paused && !resume_when_paused(motion).await {
+                                        stop_motor(motion).await;
+                                        set_state(engine, &mut state, RunnerState::Idle);
+                                    } else {
+                                        set_state(engine, &mut state, RunnerState::Manual);
+                                    }
                                     break;
                                 }
-                                PatternEvent::Play(i) if i == idx => {}
+                                // Playing means moving: resume first if paused.
                                 PatternEvent::Play(new_idx) if new_idx < N => {
-                                    state = RunnerState::Playing(new_idx);
-                                    store_and_publish(engine, EnginePhase::Playing(new_idx));
-                                    break;
+                                    if paused {
+                                        if !resume_when_paused(motion).await {
+                                            log::error!("Resume failed, stopping engine");
+                                            stop_motor(motion).await;
+                                            state = RunnerState::Idle;
+                                            store_and_publish(engine, EnginePhase::Idle);
+                                            break;
+                                        }
+                                        paused = false;
+                                        store_and_publish(engine, EnginePhase::Playing(idx));
+                                    }
+                                    if new_idx != idx {
+                                        state = RunnerState::Playing(new_idx);
+                                        store_and_publish(engine, EnginePhase::Playing(new_idx));
+                                        break;
+                                    }
                                 }
                                 PatternEvent::Stop => {
                                     if motion.disable().await == StateResponse::Fault {
@@ -353,6 +295,14 @@ impl PatternRunner {
             }
         }
     }
+}
+
+/// Decelerate the motor if it is mid-move. Between moves there is nothing
+/// to stop, which the controller reports as an invalid transition; only a
+/// fault counts as failure.
+async fn pause_motion(motion: &MotionSender) -> bool {
+    motion.state().phase != MotionPhase::Moving
+        || motion.pause().await != StateResponse::Fault
 }
 
 /// Publishes [`EnginePhase::Idle`] when a run's future is dropped, so

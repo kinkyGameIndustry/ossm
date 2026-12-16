@@ -5,6 +5,7 @@ edition = "2024"
 description = "HTTP + WebSocket server streaming real-time motion telemetry, with a built-in live viewer"
 
 [dependencies]
+modes = { path = "../modes" }
 ossm = { package = "ossm-core", path = "../../core" }
 pattern-engine = { path = "../pattern-engine" }
 

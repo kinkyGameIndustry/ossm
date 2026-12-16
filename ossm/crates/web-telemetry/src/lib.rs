@@ -27,7 +27,7 @@ use embassy_executor::Spawner;
 use embassy_net::Stack;
 use log::info;
 use ossm::{MotionLimits, MotionObserver};
-use pattern_engine::PatternSender;
+type WebRemote = modes::RemoteHandle<modes::OssmMode>;
 pub use secure::AccessKey;
 
 /// Maximum number of simultaneously connected WebSocket clients.
@@ -88,7 +88,7 @@ pub fn start(
     spawner: &Spawner,
     stack: Stack<'static>,
     motion: MotionObserver,
-    patterns: &'static PatternSender,
+    remote: &'static WebRemote,
     info: MachineInfo,
     hostname: &'static str,
     security: Security,
@@ -99,7 +99,7 @@ pub fn start(
             id,
             stack,
             motion.clone(),
-            patterns,
+            remote,
             info,
             security,
         ));

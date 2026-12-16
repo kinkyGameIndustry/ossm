@@ -44,9 +44,9 @@ use esp_hal::{
 use esp_rtos::embassy::InterruptExecutor;
 use log::info;
 use ossm::motion::{MechanicalConfig, MotionController, MotionLimits, MotionObserver};
-use ossm::OssmMode;
-use ossm::platform::{Fault, Hardware, Platform};
-use pattern_engine::{PatternObserver, PatternSender};
+use ossm::platform::{Fault, Hardware, Platform, RemoteId, Remotes, Scope};
+use ossm::{OssmMode, PatternInput};
+use pattern_engine::PatternObserver;
 use static_cell::StaticCell;
 
 extern crate alloc;
@@ -513,20 +513,22 @@ impl Platform for Esp32s3 {
     /// Starts the network (`websocket` feature), so the fault shows in the
     /// viewer and apps, and firmware updates still work: a motor without
     /// power must not make the machine unreachable.
-    fn start_after_fault(&mut self, patterns: &'static PatternSender) {
+    fn start_after_fault(&mut self, remotes: Remotes<OssmMode>) {
         #[cfg(feature = "websocket")]
         if self.radio.is_some() && self.wifi.is_some() {
-            self.start_remotes(patterns, &MotionLimits::default());
+            self.start_remotes(remotes, &MotionLimits::default());
         }
         #[cfg(not(feature = "websocket"))]
-        let _ = patterns;
+        let _ = remotes;
     }
 
-    fn start_remotes(&mut self, patterns: &'static PatternSender, limits: &MotionLimits) {
+    fn start_remotes(&mut self, remotes: Remotes<OssmMode>, limits: &MotionLimits) {
+        let scope = Scope::new().sends::<PatternInput>().switches_modes();
         let (wifi, bt) = self.radio.take().expect("start_remotes runs once");
         #[cfg(feature = "websocket")]
         let telemetry = match (self.motion.take(), self.wifi.take()) {
             (Some(motion), Some((mode, store, key, code))) => Some(radio::Telemetry {
+                remote: remotes.handle(RemoteId::Web, scope),
                 motion,
                 mode,
                 store,
@@ -541,7 +543,8 @@ impl Platform for Esp32s3 {
             &self.spawner,
             wifi,
             bt,
-            patterns,
+            remotes.handle(RemoteId::Radr, scope),
+            remotes.handle(RemoteId::M5, scope),
             limits,
             #[cfg(feature = "websocket")]
             telemetry,

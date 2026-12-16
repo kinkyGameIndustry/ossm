@@ -10,8 +10,12 @@ use esp_radio::esp_now::{
     BROADCAST_ADDRESS, EspNowManager, EspNowReceiver, EspNowSender, PeerInfo,
 };
 use log::{error, info, warn};
-use pattern_engine::{PatternEvent, PatternSender, PatternUpdate, pattern_list};
+use modes::{OssmMode, Rejected, RemoteHandle};
+use pattern_engine::{EnginePhase, PatternEvent, PatternUpdate, pattern_list};
+
+type Remote = RemoteHandle<OssmMode>;
 use portable_atomic::{AtomicU32, AtomicU64};
+use static_cell::StaticCell;
 use zerocopy::{Immutable, IntoBytes, KnownLayout, TryFromBytes};
 
 const OSSM_ID: i32 = 1;
@@ -145,16 +149,18 @@ pub fn start(
     manager: &'static EspNowManager<'static>,
     sender: &'static Mutex<NoopRawMutex, EspNowSender<'static>>,
     receiver: EspNowReceiver<'static>,
-    patterns: &'static PatternSender,
+    remote: Remote,
     config: RemoteConfig,
 ) {
+    static REMOTE: StaticCell<Remote> = StaticCell::new();
+    let remote = &*REMOTE.init(remote);
     spawner
-        .spawn(receiver_task(manager, sender, receiver, patterns, config))
+        .spawn(receiver_task(manager, sender, receiver, remote, config))
         .unwrap();
     spawner
         .spawn(heartbeat_send_task(manager, sender, config))
         .unwrap();
-    spawner.spawn(heartbeat_check_task(patterns)).unwrap();
+    spawner.spawn(heartbeat_check_task(remote)).unwrap();
 
     info!("ESP-NOW remote tasks started, waiting for connection...");
 }
@@ -164,7 +170,7 @@ async fn receiver_task(
     manager: &'static EspNowManager<'static>,
     sender: &'static Mutex<NoopRawMutex, EspNowSender<'static>>,
     mut receiver: EspNowReceiver<'static>,
-    patterns: &'static PatternSender,
+    remote: &'static Remote,
     config: RemoteConfig,
 ) {
     info!("ESP-NOW receiver task started");
@@ -183,61 +189,51 @@ async fn receiver_task(
 
         match packet.command {
             M5Command::On => {
-                let ack = M5Packet {
-                    target: M5_ID,
-                    command: M5Command::On,
-                    ..Default::default()
-                };
-                if let Ok(peer) = manager.fetch_peer(true) {
-                    let mut sender = sender.lock().await;
-                    if let Err(err) = sender.send_async(&peer.peer_address, ack.as_bytes()).await {
-                        error!("Could not send ON ack: {}", err);
-                    }
-                }
+                // The remote treats the ack as the machine's on/off state,
+                // so only ack once something is actually playing.
                 let current = CURRENT_PATTERN_IDX.load(Ordering::Acquire) as usize;
                 info!("Playing pattern {}", current);
-                patterns.send(PatternEvent::Play(current));
+                match turn_on(remote, current).await {
+                    Ok(()) => send_ack(manager, sender, M5Command::On).await,
+                    Err(rejected) => info!("Not turning on: {:?}", rejected),
+                }
             }
             M5Command::Off => {
-                let ack = M5Packet {
-                    target: M5_ID,
-                    command: M5Command::Off,
-                    ..Default::default()
-                };
-                if let Ok(peer) = manager.fetch_peer(true) {
-                    let mut sender = sender.lock().await;
-                    if let Err(err) = sender.send_async(&peer.peer_address, ack.as_bytes()).await {
-                        error!("Could not send OFF ack: {}", err);
-                    }
-                }
-                patterns.send(PatternEvent::Pause);
+                // Stopped either way, so the remote may always show off.
+                let _ = remote.send(PatternEvent::Pause).await;
+                send_ack(manager, sender, M5Command::Off).await;
                 info!("Paused");
             }
             M5Command::Speed => {
                 let velocity = (packet.value as f64) / config.max_velocity_mm_s;
-                patterns.update(PatternUpdate::Speed(velocity));
+                update(remote, PatternUpdate::Speed(velocity)).await;
             }
             M5Command::Depth => {
                 let depth = (packet.value as f64) / travel_mm(&config);
-                patterns.update(PatternUpdate::Depth(depth));
+                update(remote, PatternUpdate::Depth(depth)).await;
             }
             M5Command::Stroke => {
                 let stroke = (packet.value as f64) / travel_mm(&config);
-                patterns.update(PatternUpdate::Stroke(stroke));
+                update(remote, PatternUpdate::Stroke(stroke)).await;
             }
             M5Command::Sensation => {
                 // Remote sends -100..100; pattern engine expects -1.0..1.0
                 let sensation = (packet.value as f64) / 100.0;
-                patterns.update(PatternUpdate::Sensation(sensation));
+                update(remote, PatternUpdate::Sensation(sensation)).await;
+            }
+            M5Command::Pattern | M5Command::PatternEngine
+                if !packet.value.is_finite() || packet.value != packet.value as u32 as f32 =>
+            {
+                warn!("Invalid pattern index {}", packet.value);
             }
             M5Command::Pattern => match remote_to_engine(packet.value as u32) {
-                Some(engine_idx) => play_pattern(patterns, engine_idx),
+                Some(engine_idx) => select_pattern(remote, engine_idx).await,
                 None => warn!("Unknown remote pattern {}", packet.value),
             },
             M5Command::PatternEngine => {
                 let engine_idx = packet.value as usize;
                 if engine_idx < pattern_list().len() {
-                    play_pattern(patterns, engine_idx);
+                    select_pattern(remote, engine_idx).await;
                 } else {
                     warn!("Unknown pattern {}", engine_idx);
                 }
@@ -292,8 +288,16 @@ async fn heartbeat_send_task(
     }
 }
 
+/// Invalid updates like NaN are known here but there is no
+/// way  to tell the remote, a warn is the best we can do.
+async fn update(remote: &'static Remote, update: PatternUpdate) {
+    if remote.send(update).await == Err(Rejected::Invalid) {
+        warn!("Ignored M5 update: {:?}", update);
+    }
+}
+
 #[embassy_executor::task]
-async fn heartbeat_check_task(patterns: &'static PatternSender) {
+async fn heartbeat_check_task(remote: &'static Remote) {
     info!("ESP-NOW heartbeat check task started");
 
     let mut ticker = Ticker::every(Duration::from_millis(1000));
@@ -312,9 +316,34 @@ async fn heartbeat_check_task(patterns: &'static PatternSender) {
 
         if was_connected && !is_connected {
             info!("Remote disconnected, heartbeat lost");
-            patterns.send(PatternEvent::Pause);
+            remote.lost().await;
         } else if !was_connected && is_connected {
             info!("Remote connected");
+        }
+    }
+}
+
+/// Enter pattern mode if needed and play `pattern`, resuming it if
+/// paused.
+async fn turn_on(remote: &'static Remote, pattern: usize) -> Result<(), Rejected> {
+    remote.switch(OssmMode::Patterns).await?;
+    remote.send(PatternEvent::Play(pattern)).await
+}
+
+async fn send_ack(
+    manager: &'static EspNowManager<'static>,
+    sender: &'static Mutex<NoopRawMutex, EspNowSender<'static>>,
+    command: M5Command,
+) {
+    let ack = M5Packet {
+        target: M5_ID,
+        command,
+        ..Default::default()
+    };
+    if let Ok(peer) = manager.fetch_peer(true) {
+        let mut sender = sender.lock().await;
+        if let Err(err) = sender.send_async(&peer.peer_address, ack.as_bytes()).await {
+            error!("Could not send {:?} ack: {}", ack.command, err);
         }
     }
 }
@@ -331,10 +360,13 @@ pub fn current_pattern() -> u32 {
     CURRENT_PATTERN_IDX.load(Ordering::Acquire)
 }
 
-fn play_pattern(patterns: &PatternSender, engine_idx: usize) {
+async fn select_pattern(remote: &Remote, engine_idx: usize) {
     CURRENT_PATTERN_IDX.store(engine_idx as u32, Ordering::Release);
-    info!("Switching to pattern {}", pattern_list()[engine_idx].name);
-    patterns.send(PatternEvent::Play(engine_idx));
+    // Both the legacy roller and direct indices select silently while off.
+    if matches!(remote.status().engine, EnginePhase::Playing(_)) {
+        info!("Switching to pattern {}", pattern_list()[engine_idx].name);
+        let _ = remote.send(PatternEvent::Play(engine_idx)).await;
+    }
 }
 
 /// The usable travel: measured during homing if the board can, else configured.

@@ -11,14 +11,16 @@ use esp_hal::rng::Rng;
 use ossm::motion::MotionLimits;
 #[cfg(feature = "websocket")]
 use ossm::motion::MotionObserver;
+use ossm::OssmMode;
+use ossm::platform::RemoteHandle;
 use ossm_m5_remote::RemoteConfig;
-use pattern_engine::PatternSender;
 
 use crate::mk_static;
 
 /// What the WiFi telemetry needs besides the radio (`websocket` feature).
 #[cfg(feature = "websocket")]
 pub struct Telemetry {
+    pub remote: RemoteHandle<OssmMode>,
     pub motion: MotionObserver,
     pub mode: ble_remote::provisioning::WifiMode,
     pub store: Option<crate::wifi_store::WifiStore>,
@@ -33,7 +35,8 @@ pub fn start(
     spawner: &Spawner,
     wifi: WIFI<'static>,
     bt: BT<'static>,
-    patterns: &'static PatternSender,
+    radr: RemoteHandle<OssmMode>,
+    m5: RemoteHandle<OssmMode>,
     limits: &MotionLimits,
     #[cfg(feature = "websocket")] telemetry: Option<Telemetry>,
 ) {
@@ -90,7 +93,7 @@ pub fn start(
                 code: telemetry.code,
             },
             telemetry.motion,
-            patterns,
+            mk_static!(RemoteHandle<OssmMode>, telemetry.remote),
             web_telemetry::MachineInfo::new(limits, telemetry.update_interval_secs),
         ),
         None => log::error!("No motion observer, web telemetry not started"),
@@ -105,7 +108,7 @@ pub fn start(
     if option_env!("OSSM_DEBUG_NO_ESPNOW").is_some() {
         log::warn!("DEBUG: ESP-NOW remote not started");
     } else {
-        ossm_m5_remote::start(spawner, manager, sender, receiver, patterns, remote_config);
+        ossm_m5_remote::start(spawner, manager, sender, receiver, m5, remote_config);
     }
     if option_env!("OSSM_DEBUG_NO_BLE").is_some() {
         log::warn!("DEBUG: Bluetooth not started");
@@ -113,10 +116,10 @@ pub fn start(
     }
     if wifi_configured {
         info!("WiFi is configured: Bluetooth stays off unless it is unreachable");
-        spawner.must_spawn(bluetooth_when_needed(*spawner, radio, bt, patterns));
+        spawner.must_spawn(bluetooth_when_needed(*spawner, radio, bt, radr));
         return;
     }
-    start_bluetooth(spawner, radio, bt, patterns);
+    start_bluetooth(spawner, radio, bt, radr);
 }
 
 /// Set by the network when the home WiFi is unreachable: Bluetooth is started
@@ -128,11 +131,11 @@ async fn bluetooth_when_needed(
     spawner: Spawner,
     radio: &'static esp_radio::Controller<'static>,
     bt: BT<'static>,
-    patterns: &'static PatternSender,
+    radr: RemoteHandle<OssmMode>,
 ) {
     BLUETOOTH_NEEDED.wait().await;
     info!("Starting Bluetooth: the home WiFi is unreachable");
-    start_bluetooth(&spawner, radio, bt, patterns);
+    start_bluetooth(&spawner, radio, bt, radr);
 }
 
 static BLUETOOTH_ON: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -146,7 +149,7 @@ fn start_bluetooth(
     spawner: &Spawner,
     radio: &'static esp_radio::Controller<'static>,
     bt: BT<'static>,
-    patterns: &'static PatternSender,
+    radr: RemoteHandle<OssmMode>,
 ) {
     let connector =
         BleConnector::new(radio, bt, Default::default()).expect("Could not create BleConnector");
@@ -154,10 +157,10 @@ fn start_bluetooth(
 
     let mac = esp_hal::efuse::Efuse::mac_address();
     #[cfg(not(feature = "websocket"))]
-    ble_remote::start(spawner, connector, patterns, mac);
+    ble_remote::start(spawner, connector, radr, mac);
     // Remotes can change the WiFi settings over an encrypted link
     #[cfg(feature = "websocket")]
-    ble_remote::start_with_provisioning(spawner, connector, patterns, mac, &mut RadioRng(Rng::new()));
+    ble_remote::start_with_provisioning(spawner, connector, radr, mac, &mut RadioRng(Rng::new()));
 
     // WiFi and Bluetooth share the radio. Prefer WiFi: the websocket
     // controller's heartbeat must get through, remotes only set things up

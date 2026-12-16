@@ -2,10 +2,12 @@
 //! them a platform to run on.
 //!
 //! ```ignore
+//! static SUPERVISOR: SupervisorCell<OssmMode> = SupervisorCell::new();
+//!
 //! Ossm::new(Esp32s3::new(spawner, config))
 //!     .mode(OssmMode::Patterns, patterns)
 //!     .start_in(OssmMode::Patterns)
-//!     .run()
+//!     .run(&SUPERVISOR)
 //!     .await
 //! ```
 //!
@@ -16,10 +18,13 @@
 use modes::{Entry, ModeList, Modes};
 use ossm_core::MotionChannels;
 use ossm_core::fault;
-use pattern_engine::{PatternEngine, PatternSender};
+use pattern_engine::PatternEngine;
 use static_cell::StaticCell;
 
-pub use modes::{Mode, ModeKey, Motion, MotionStatus, OssmMode, Patterns, patterns};
+pub use modes::{
+    Input, LostEvent, Mode, ModeKey, Motion, MotionStatus, OssmMode, PatternInput, Patterns,
+    Received, RemoteLost, SupervisorCell, patterns,
+};
 
 pub mod platform;
 
@@ -43,7 +48,6 @@ use platform::Platform;
 
 static CHANNELS: StaticCell<MotionChannels> = StaticCell::new();
 static ENGINE: StaticCell<PatternEngine> = StaticCell::new();
-static PATTERN_SENDER: StaticCell<PatternSender> = StaticCell::new();
 
 /// OSSM firmware on platform `P`, with the modes registered so far.
 pub struct Ossm<P: Platform, L> {
@@ -87,21 +91,23 @@ where
         }
     }
 
-    /// Set up the platform and run the modes for the rest of the program.
+    /// Set up the platform and run the modes for the rest of the program,
+    /// keeping the mode supervisor in `supervisor`.
     ///
-    /// Can only be called once: the motion channels and pattern engine
-    /// it creates are unique to the program.
-    pub async fn run(mut self) -> ! {
+    /// Can only be called once: the motion channels, pattern engine and
+    /// supervisor it creates are unique to the program.
+    pub async fn run(mut self, supervisor: &'static SupervisorCell<P::Key>) -> ! {
         let (receiver, motion_observer, motion) = CHANNELS.init(MotionChannels::new()).split();
         let (pattern_runner, pattern_observer, patterns) =
             ENGINE.init(PatternEngine::new()).split();
 
+        let (modes, remotes) = supervisor.init(self.modes, patterns);
         let hardware = match self.platform.init().await {
             Ok(hardware) => hardware,
             Err(error) => {
                 self.platform.start_indicator(motion_observer, pattern_observer);
                 fault::raise(error);
-                self.platform.start_after_fault(PATTERN_SENDER.init(patterns));
+                self.platform.start_after_fault(remotes);
                 fault::halt(error).await
             }
         };
@@ -114,9 +120,8 @@ where
         self.platform.start_motion(controller).await;
 
         self.platform.start_indicator(motion_observer, pattern_observer);
-        let patterns = PATTERN_SENDER.init(patterns);
-        self.platform.start_remotes(patterns, &hardware.limits);
+        self.platform.start_remotes(remotes, &hardware.limits);
 
-        self.modes.run(motion, pattern_runner).await
+        modes.run(motion, pattern_runner).await
     }
 }

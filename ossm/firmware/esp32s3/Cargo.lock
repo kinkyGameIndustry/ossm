@@ -115,6 +115,7 @@ dependencies = [
  "esp-radio",
  "heapless 0.9.2",
  "log",
+ "modes",
  "pattern-engine",
  "portable-atomic",
  "rand_core 0.6.4",
@@ -1594,9 +1595,11 @@ dependencies = [
  "embassy-futures",
  "embassy-sync 0.7.2",
  "embassy-time",
+ "heapless 0.9.2",
  "log",
  "ossm-core",
  "pattern-engine",
+ "static_cell",
 ]
 
 [[package]]
@@ -1715,9 +1718,11 @@ dependencies = [
  "embassy-time",
  "esp-radio",
  "log",
+ "modes",
  "ossm-core",
  "pattern-engine",
  "portable-atomic",
+ "static_cell",
  "zerocopy",
 ]
 
@@ -2496,6 +2501,7 @@ dependencies = [
  "hkdf",
  "hmac",
  "log",
+ "modes",
  "ossm-core",
  "pattern-engine",
  "sha1",
