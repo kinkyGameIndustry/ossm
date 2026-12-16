@@ -30,6 +30,7 @@ PATTERN_ENGINE = ROOT / "ossm" / "crates" / "pattern-engine" / "src"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 FILES = {
+    "/ossm-setup.html": ("ossm-setup.html", "text/html; charset=utf-8"),
     "/viewer.js": ("viewer.js", "text/javascript; charset=utf-8"),
     "/updates.js": ("updates.js", "text/javascript; charset=utf-8"),
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -41,8 +42,9 @@ FILES = {
 
 MIN_POS, MAX_POS, MAX_VEL, MAX_ACC, RATE_HZ = 10.0, 190.0, 600.0, 30000.0, 100
 STATE = {"engine": "playing", "pattern": 0, "depth": 0.8, "stroke": 0.6, "speed": 0.4, "sensation": 0.0}
-# Unlocks control, like the code the machine makes at every start (`--code`)
+# Unlocks control, like the code the machine makes at first start (`--code`)
 CONTROL_CODE = "123456"
+FIXED_CODE = False
 # Every client needs it, like the key the machine makes once (`--key`)
 ACCESS_KEY = os.urandom(32)
 PROTOCOL = 2
@@ -102,7 +104,7 @@ def frame(payload: bytes, opcode: int = 0x1) -> bytes:
 
 def handle_message(text: str, session: dict) -> list:
     """Same rules as ossm/crates/web-telemetry/src/control.rs. Returns replies."""
-    global CONTROLLER
+    global CONTROLLER, CONTROL_CODE
     session["last"] = time.monotonic()
     try:
         m = json.loads(text)
@@ -121,6 +123,16 @@ def handle_message(text: str, session: dict) -> list:
         return [{"type": "auth", "ok": True}]
     if CONTROLLER != session["id"]:
         return [{"type": "error", "message": "not in control"}]
+    if kind == "code":
+        if FIXED_CODE:
+            return [{"type": "code", "ok": False, "reason": "fixed"}]
+        pin = m.get("code")
+        if STATE["engine"] in ("playing", "homing", "manual"):
+            return [{"type": "code", "ok": False, "reason": "moving"}]
+        if not isinstance(pin, str) or not re.fullmatch(r"[0-9]{6}", pin):
+            return [{"type": "code", "ok": False, "reason": "invalid"}]
+        CONTROL_CODE = pin
+        return [{"type": "code", "ok": True}]
     if kind == "play" and isinstance(m.get("pattern"), int) and 0 <= m["pattern"] < len(patterns()):
         if HOMING["status"] != "homed":
             HOMING.update(status="homing", until=time.monotonic() + HOMING_SECONDS)
@@ -227,6 +239,8 @@ async def stream(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> 
     hello = {"type": "hello", "protocol": PROTOCOL, "rateHz": RATE_HZ, "minPosition": MIN_POS,
              "maxPosition": MAX_POS, "maxVelocity": MAX_VEL, "maxAcceleration": MAX_ACC,
              "control": True, "patterns": patterns()}
+    if not FIXED_CODE:
+        hello["codeChange"] = True
     send(hello)
     CLIENTS += 1
 
@@ -312,22 +326,24 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> 
 
 
 async def main() -> None:
-    global CONTROL_CODE, ACCESS_KEY
+    global CONTROL_CODE, ACCESS_KEY, FIXED_CODE
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--code", default="123456", help="control code (default %(default)s)")
     parser.add_argument("--key", help="access key, 43 characters base64url (default: a random one)")
+    parser.add_argument("--fixed-code", action="store_true", help="emulate a build with a fixed PIN")
     args = parser.parse_args()
+    FIXED_CODE = args.fixed_code
     CONTROL_CODE = args.code
     if args.key:
         ACCESS_KEY = ossm_secure.decode_key(args.key)
+    server = await asyncio.start_server(handle, args.host, args.port)
     key = ossm_secure.encode_key(ACCESS_KEY)
     print(f"{len(patterns())} patterns. Stream: ws://localhost:{args.port}/ws")
     print(f"Access key: {key}")
     print(f"Viewer:      http://localhost:{args.port}/#key={key}")
     print(f"With control: http://localhost:{args.port}/#key={key}&code={CONTROL_CODE}")
-    server = await asyncio.start_server(handle, args.host, args.port)
     async with server:
         await server.serve_forever()
 

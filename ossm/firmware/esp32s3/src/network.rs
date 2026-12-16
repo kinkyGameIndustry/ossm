@@ -191,7 +191,7 @@ pub fn start(
         key,
         control_code: Some(code),
         random: fill_random,
-        change_code: Some(change_code),
+        change_code: if fixed_control_code().is_some() { None } else { Some(change_code) },
     };
     web_telemetry::start(spawner, stack, motion, patterns, info, HOSTNAME, security);
 }
@@ -611,7 +611,7 @@ static CODE_STORE: critical_section::Mutex<core::cell::Cell<Option<WifiStore>>> 
     critical_section::Mutex::new(core::cell::Cell::new(None));
 
 /// The control code: `OSSM_CONTROL_CODE` from the build, else the stored one,
-/// else a new random one that is stored. It stays the same across restarts
+/// else a private initial PIN or a random one. It stays the same across restarts
 /// and firmware updates, until a controlling client changes it.
 fn control_code(
     stored: Option<web_telemetry::ControlCode>,
@@ -625,13 +625,18 @@ fn control_code(
     if let Some(code) = stored {
         return code;
     }
-    let code = random_code(rng);
+    // A private OTA can seed an empty slot with the previous fixed PIN.
+    // Once stored, a PIN set by the owner always wins over this initial value.
+    let code = option_env!("OSSM_INITIAL_CONTROL_CODE")
+        .and_then(|text| web_telemetry::ControlCode::try_from(text.as_bytes()).ok())
+        .filter(|code| code.iter().all(u8::is_ascii_digit))
+        .unwrap_or_else(|| random_code(rng));
     match store {
         // Writing parks the motion core, see `WifiStore::save`
         Some(store) if !is_moving(motion) => {
             store.save_code(&code);
         }
-        _ => warn!("Could not store the new control code, a new one is made at the next start"),
+        _ => warn!("Could not store the initial control code"),
     }
     code
 }

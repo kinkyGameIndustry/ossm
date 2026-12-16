@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>OSSM koppelen</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:510px;padding:clamp(18px,5vw,36px);background:#121219;color:#f7f6fc;font:16px/1.5 system-ui,sans-serif;color-scheme:dark}
+h1{font-size:26px;margin:12px 0}h2{font-size:18px;margin:0}b,summary{color:#b99aff}
+section{padding:18px;border:1px solid #383646;background:#1d1d28;border-radius:20px;margin-top:16px}
+p{color:#c4c0d3;margin:10px 0 16px}button,input{width:100%;font:inherit;border:0;border-radius:12px;padding:13px;margin:6px 0}
+input{background:#121219;color:inherit}button{background:#b99aff;color:#21133d;font-weight:650;cursor:pointer}
+button:disabled{opacity:.5}#usb{background:#383646;color:inherit}summary{cursor:pointer;padding:10px 0}
+output{font-size:28px;letter-spacing:.15em;font-weight:700}#status{color:#b99aff}label{display:block;font-size:14px}
+</style>
+</head>
+<body>
+<main>
+<b>OSSM</b>
+<h1>Je OSSM koppelen</h1>
+<p>Laat de motor stilstaan. Kies hoe je de sleutel en de huidige pincode wilt ophalen. Ze blijven op dit apparaat tot je Live opent.</p>
+<section id="choose">
+<h2>Verbind met je OSSM</h2>
+<p>Kies Bluetooth tijdens de wifi-installatie. Gebruik na het flashen de USB-kabel en sluit eerst de flasher of seriële console.</p>
+<button id="ble">Koppelen via Bluetooth</button>
+<button id="usb">Uitlezen via USB</button>
+</section>
+<p id="status" role="status"></p>
+<section id="result" hidden>
+<h2>Je OSSM is gekoppeld</h2>
+<p>De lange sleutel gaat automatisch mee. In Live kun je een eigen pincode kiezen. Houd deze gegevens privé.</p>
+<details><summary>Huidige pincode tonen</summary><output id="pin"></output></details>
+<details id="wifi" hidden>
+<summary>Wifi instellen via Bluetooth</summary>
+<form id="network">
+<label>Wifi-netwerk<input id="ssid" required autocapitalize="off" spellcheck="false" autocomplete="off"></label>
+<label>Wifi-wachtwoord<input id="password" type="password" autocomplete="off"></label>
+<button>Wifi opslaan op de OSSM</button>
+</form>
+</details>
+<p id="hint">Is wifi ingesteld? Verbind dit apparaat met hetzelfde netwerk en open Live.</p>
+<button id="go">Open OSSM Live</button>
+</section>
+</main>
+<script type="module">
+const $ = id => document.getElementById(id);
+const status = message => $("status").textContent = message;
+const uuid = id => "522b443a-4f53-534d-" + id + "-420badbabe69";
+let device, service, key, code;
+$("ble").disabled = !navigator.bluetooth;
+$("usb").disabled = !navigator.serial;
+if (!navigator.bluetooth && !navigator.serial) status("Open dit bestand lokaal in Chrome of Edge op een computer met USB of Bluetooth.");
+
+function paired(k, c) {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(k) || !/^[0-9]{6}$/.test(c)) throw Error();
+  key = k;
+  code = c;
+  $("pin").textContent = c;
+  $("choose").hidden = true;
+  $("result").hidden = false;
+  status("");
+}
+async function bluetooth() {
+  device = await navigator.bluetooth.requestDevice({
+    filters: [{services: [uuid("0001")]}, {namePrefix: "OSSM"}], optionalServices: [uuid("0001")]
+  });
+  status("Bevestig de Bluetooth-koppeling als daarom wordt gevraagd.");
+  const server = await device.gatt.connect();
+  service = await server.getPrimaryService(uuid("0001"));
+  async function read(id) {
+    const field = await service.getCharacteristic(uuid(id));
+    return new TextDecoder().decode(await field.readValue());
+  }
+  paired(await read("4030"), await read("4020"));
+  $("wifi").hidden = false;
+  device.addEventListener("gattserverdisconnected", () => { $("wifi").hidden = true; });
+}
+
+$("network").onsubmit = async event => {
+  event.preventDefault();
+  const encode = value => new TextEncoder().encode(value);
+  const name = encode($("ssid").value), password = encode($("password").value);
+  if (!name.length || name.length > 32 || password.length > 64)
+    return status("Gebruik maximaal 32 bytes voor de netwerknaam en 64 voor het wachtwoord.");
+  const save = event.submitter;
+  save.disabled = true;
+  try {
+    const field = await service.getCharacteristic(uuid("4000"));
+    await field.writeValueWithResponse(new Uint8Array([1, 1, name.length, ...name, password.length, ...password]));
+    $("password").value = "";
+    $("wifi").open = false;
+    status("Wifi-gegevens verstuurd. Wacht tot de OSSM is verbonden en opnieuw is gestart.");
+  } catch {
+    status("Wifi instellen mislukt. Controleer de Bluetooth-verbinding en of de OSSM in de instelmodus staat.");
+  } finally { save.disabled = false; }
+};
+
+async function usb() {
+  const port = await navigator.serial.requestPort();
+  await port.open({baudRate: 115200});
+  try {
+    const reader = port.readable.getReader();
+    const timeout = setTimeout(() => reader.cancel().catch(() => {}), 45000);
+    try {
+      status("Druk nu kort op RESET op de stilstaande OSSM. Wachten op het opstartbericht…");
+      const decoder = new TextDecoder();
+      let log = "";
+      while (true) {
+        const {value, done} = await reader.read();
+        if (done) throw Error();
+        log = (log + decoder.decode(value, {stream:true})).slice(-8192);
+        const clean = log.replace(/\x1b\[[0-9;]*m/g, "");
+        const k = clean.match(/WebSocket access key:\s*([\w-]{43})/);
+        const c = clean.match(/Control code:\s*(\d{6})/);
+        if (k && c) {
+          paired(k[1], c[1]);
+          $("hint").textContent = "Stel zo nodig wifi in met Improv. Open Live zodra je op hetzelfde netwerk zit.";
+          return;
+        }
+      }
+    } finally { clearTimeout(timeout); reader.releaseLock(); }
+  } finally { await port.close().catch(() => {}); }
+}
+
+for (const [id, connect] of [["usb",usb], ["ble",bluetooth]]) {
+  $(id).onclick = async () => {
+    $("usb").disabled = $("ble").disabled = true;
+    try { await connect(); }
+    catch {
+      device?.gatt.disconnect();
+      status(id === "usb" ? "Geen opstartbericht gelezen. Sluit de seriële console en probeer opnieuw." :
+        "Koppelen mislukt. Controleer of Bluetooth op de OSSM actief is en bevestig het koppelverzoek.");
+    } finally {
+      $("usb").disabled = !navigator.serial;
+      $("ble").disabled = !navigator.bluetooth;
+    }
+  };
+}
+$("go").onclick = () => {
+  if (!key || !code) return;
+  device?.gatt.disconnect();
+  location.replace("http://ossm.local/#" + new URLSearchParams({key, code, setup:"1"}));
+};
+window.addEventListener("pagehide", () => {
+  device?.gatt.disconnect();
+  $("password").value = $("pin").textContent = "";
+  key = code = null;
+  $("result").hidden = true;
+  $("choose").hidden = false;
+});
+</script>
+</body>
+</html>

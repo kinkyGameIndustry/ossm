@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>OSSM Live</title>
+<link rel="icon" href="data:,">
 <style>
 *{box-sizing:border-box}
 body{margin:0;font:14px/1.35 var(--font-sans,system-ui),sans-serif;color:var(--foreground,#49475d)}
@@ -115,6 +116,13 @@ h3:first-child{margin-top:0}
 .inside p{color:var(--quiet);font-size:14px;line-height:1.55;margin-bottom:14px}
 .detail{min-height:32px;font-size:13px;justify-content:space-between;gap:10px;color:var(--quiet)}
 .detail b{color:var(--ink);font-weight:550;text-align:right}
+.inside .entry{display:block;font-weight:600;margin:12px 0}
+.entry input{display:block;width:100%;margin-top:7px;min-height:48px;border-radius:12px;padding:0 12px;border:1px solid var(--line);background:var(--panel);font-size:16px}
+#pin,#repeatPin{letter-spacing:.35em}
+#rememberRow{display:flex;align-items:center;gap:8px;min-height:44px;font-size:14px}
+#remember{width:20px;height:20px;accent-color:var(--purple)}
+#helper{color:var(--purple);display:block;padding:12px 0;font-weight:600}
+#accessMessage{color:var(--red);margin:8px 0}
 .inside>button{width:100%;margin-top:10px;min-height:48px}
 .secondary{background:var(--elev)}
 .notice{background:var(--tint);padding:14px;border-radius:13px;margin:12px 0;font-size:14px;line-height:1.5}
@@ -161,7 +169,7 @@ progress{width:100%;accent-color:var(--purple)}
 <div class="screen" id="screen">
 <header class="top">
 <div class="brand"><svg viewBox="0 0 36 28" aria-hidden="true"><path d="M3 16v-4m7 11V5m8 21V2m8 19V7m7 10v-6" fill="none" stroke="currentColor" stroke-width="4.5" stroke-linecap="round" transform="translate(2 0) skewX(-9)"/></svg>OSSM</div>
-<span class="status" id="conn">Verbinden…</span>
+<span class="status" id="conn" role="status">Verbinden…</span>
 <button class="square" id="theme" aria-label="Wissel kleurthema"></button>
 <button class="square" id="options" aria-label="Instellingen"></button>
 </header>
@@ -227,13 +235,29 @@ progress{width:100%;accent-color:var(--purple)}
   <div class="tabs" id="unitSeg"><button data-v="rel">Procent</button><button data-v="abs">Millimeter</button></div>
   <h3>Bediening</h3>
   <p id="modeNote"></p>
-  <button id="keyBtn" class="secondary">Toegangssleutel invoeren</button>
+  <p id="fixedPin" hidden>Deze firmware ondersteunt geen eigen pincode.</p>
+  <button id="changePin" class="secondary" hidden>Pincode wijzigen</button>
+  <button id="access" class="secondary">OSSM koppelen</button>
+  <button id="forget" class="secondary" hidden>Koppeling vergeten</button>
   <button id="reset" class="secondary">Preview herstellen</button>
   <h3>Patroon</h3><p id="patternDesc"></p>
   <button class="secondary" data-panel="graphs">Bewegingsgrafiek</button>
   <button class="secondary" data-panel="firmware">Firmware</button>
   <button class="secondary" data-panel="debug">Debug</button>
  </div>
+ <form class="inside" id="accessPanel" hidden autocomplete="off">
+  <p id="accessNote"></p>
+  <a id="helper" href="./ossm-setup.html" download>Koppelhulp downloaden</a>
+  <div id="pairFields">
+   <p>Open het gedownloade bestand in Chrome of Edge en kies USB of Bluetooth. Je kunt ook de QR-code van de M5 scannen.</p>
+   <label class="entry">Of plak je koppellink of toegangssleutel<input id="accessKey" type="password" autocomplete="off" spellcheck="false" autocapitalize="off"></label>
+  </div>
+  <label class="entry"><span id="pinLabel"></span><input id="pin" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off"></label>
+  <label class="entry" id="repeatRow">Herhaal pincode<input id="repeatPin" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off"></label>
+  <label id="rememberRow"><input type="checkbox" id="remember">Ook de pincode onthouden op dit apparaat</label>
+  <p id="accessMessage" role="status"></p>
+  <button class="primary" id="accessSubmit" type="submit"></button>
+ </form>
  <div class="inside" id="graphsPanel" hidden>
   <div class="series">
    <label><input type="checkbox" data-s="p" checked> Positie</label>

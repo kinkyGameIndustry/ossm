@@ -4,6 +4,7 @@
 #   ossm-<tag>-<board>.bin      the whole flash (bootloader, partition table,
 #                               app), for USB / the web flasher at 0x0
 #   ossm-<tag>-<board>-ota.bin  the app alone, for updates over WiFi
+#   ossm-setup.html             offline USB and Bluetooth pairing helper
 #   SHA256SUMS.txt              checksums of all of them
 #
 # All with WiFi and the WebSocket (`websocket` feature). Local folders such as
@@ -37,8 +38,9 @@ for board in ossm-alt waveshare seeed-xiao; do
     "$elf" "$out/ossm-$tag-$board-ota.bin"
 done
 
-scripts/check-no-local-paths.sh "$out"/ossm-"$tag"-*.bin
+cp ossm/crates/web-telemetry/assets/ossm-setup.html "$out/ossm-setup.html"
+scripts/check-no-local-paths.sh "$out"/ossm-"$tag"-*.bin "$out/ossm-setup.html"
 
 cd "$out"
-shasum -a 256 ossm-*.bin > SHA256SUMS.txt
+shasum -a 256 ossm-*.bin ossm-setup.html > SHA256SUMS.txt
 cat SHA256SUMS.txt

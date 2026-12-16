@@ -46,6 +46,32 @@ not start properly, the OSSM goes back to the previous firmware by itself.
 Coming from v2.0.0 or older: those versions cannot update over WiFi. Flash v2.2.4 over USB
 once, as described above. It brings a new partition table with two firmware slots.
 
+## Pair after flashing
+
+With the new viewer build, use **Koppelhulp downloaden** on the pairing screen or
+download [ossm-setup.html](../ossm/crates/web-telemetry/assets/ossm-setup.html) from
+the source tree using **Download raw file**. Open the saved file in Chrome or Edge.
+The helper is separate from the Espressif flasher and works before Wi-Fi is configured.
+
+1. Keep the motor stationary. Pick **Koppelen via Bluetooth** while the OSSM is
+   advertising and accept the pairing request. Under **Wifi instellen via Bluetooth**,
+   enter your network details if needed. This uses the paired OSSM service.
+   Alternatively, close the flasher and any serial console, choose **Uitlezen via USB**,
+   select the controller and briefly press RESET when prompted. USB users can set up
+   Wi-Fi with [Improv](#set-up-wi-fi-from-a-phone-with-improv-via-ble).
+2. The helper reads the device's existing key and six-digit PIN. Expand **Huidige
+   pincode tonen** to see it. Once the OSSM has restarted on your network, choose
+   **Open OSSM Live** on the same network. Only use this with your own trusted
+   `ossm.local`. The private link contains both credentials in the URL fragment.
+3. On the new viewer, choose a six-digit PIN and repeat it, or close the dialog
+   to keep the current PIN. You can change it later under **Instellingen → Pincode
+   wijzigen** while in control and stationary. Update the PIN in your other apps too.
+   A firmware build with a fixed PIN does not offer this step.
+
+The helper never sends a motion command. It does request control when you open Live.
+Version 2.2.4 accepts a pairing link but lacks the PIN editor. The original manual
+procedure below remains available, including when you need to open the viewer by IP.
+
 ## Connect after installation
 
 1. Power the OSSM normally. Keep it stationary and configure Wi-Fi using one of the phone methods below or a compatible M5 remote.

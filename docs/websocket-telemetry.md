@@ -129,8 +129,8 @@ It also sends the DHCP hostname `ossm`, so depending on your router `ossm`, `oss
   The M5 remote must be on the same channel, which the M5 remote fork takes care of. Bluetooth availability depends on the Wi-Fi state described above.
 - Up to 3 WebSocket clients at the same time (`MAX_CLIENTS` in `ossm/crates/web-telemetry`).
   The server has 2 more connections, so the viewer still loads while they are connected.
-- The viewer files are sent compressed (gzip) with an `ETag`: a reload only checks whether
-  they changed.
+- The board serves Live as one gzip-compressed HTML file with an `ETag`. Preview,
+  the expanded chart and Debug load the trajectory simulator on first use.
 - Only clients with the access key can connect. Controlling also needs the control code.
 
 ## Security
@@ -150,16 +150,22 @@ Everything on the WebSocket is protected:
 The machine makes a random key at its first start and stores it in flash, so it stays the same
 across restarts. To get it:
 
+- **[Pairing helper](web-flashing.md#pair-after-flashing)** reads the credentials over
+  USB or the paired OSSM Bluetooth service. It adds `&setup=1` to the viewer link
+  to offer a PIN change after successful authentication.
 - **M5 remote**: its viewer QR code is a link with the key and the control code,
-  `http://192.168.1.42/#key=<key>&code=042137`. The part after `#` never leaves the phone.
+  `http://192.168.1.42/#key=<key>&code=042137`. The HTTP request omits the part after `#`.
 - **Serial log** at every start: `WebSocket access key: kq3V8xZ0pL2m…` (whoever can read it has
   the machine at hand anyway).
 - **BLE**: characteristic `…4030`, readable over an encrypted (paired) link only.
 - **Your own**: build with `OSSM_WS_KEY=<43 characters base64url>` (e.g. in `.env`), handy for
   developing apps. Make one with `python3 -c "import os,base64;print(base64.urlsafe_b64encode(os.urandom(32)).rstrip(b'=').decode())"`.
 
-The viewer asks for the key if the address does not contain it, and remembers it in the browser
-once the machine accepted it (*🔑 Key* changes it). A new key: erase the flash (`espflash
+The viewer remembers the key after a successful encrypted handshake and removes the
+fragment from the address bar. The pairing helper leaves PIN storage off by default.
+Direct M5 links with a PIN retain automatic sign-in. **Instellingen → Koppeling vergeten**
+clears both credentials in this browser without changing the machine. To rotate the
+key, erase the flash (`espflash
 erase-flash`) and flash again, or build with another `OSSM_WS_KEY`.
 
 ### Handshake
@@ -428,12 +434,16 @@ and apps remember it. The controlling client can change it with
 `{"type":"code","code":"271828"}` (answer `{"type":"code","ok":true}`, or `ok:false` with
 `reason` `invalid`, `moving`, `fixed` or `store_failed`); `hello` then has `"codeChange":true`.
 A build with `OSSM_CONTROL_CODE` set to exactly six digits uses that fixed code instead, which
-can not be changed. Version 2.1.0 and older made a new code at every start. Keep the code
-private along with the access key.
+cannot be changed. For a private OTA moving away from a fixed PIN, unset
+`OSSM_CONTROL_CODE` and supply the previous PIN as `OSSM_INITIAL_CONTROL_CODE` for
+that build only. This seeds an empty PIN slot and preserves any stored PIN. Keep
+both variables unset for public builds. Never distribute a private image.
 
 ![Viewer in control](images/websocket-telemetry/7-control.png)
 
 In **Live**, choose **Bediening ontgrendelen** (unlock controls) and enter the code.
+With the machine stopped, use **Instellingen → Pincode wijzigen** to change it. The
+browser waits for confirmation from the machine before updating a remembered PIN.
 The main button switches between **Start**, **Pauze** and **Hervat** (resume).
 **Stop** is always separate. Pattern and setting
 changes apply to the machine. In **Live**, drag the rod tip with a mouse or

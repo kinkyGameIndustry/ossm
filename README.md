@@ -157,6 +157,7 @@ precedence over credentials supplied at build time.
 
 | Method | How to connect |
 |---|---|
+| **[Pairing helper](docs/web-flashing.md#pair-after-flashing)** | Open the downloaded HTML file in Chrome or Edge. Use Bluetooth to set up Wi-Fi and pair Live, or read the pairing details over USB. |
 | **Improv via BLE** | With the machine stationary and Bluetooth available, select the OSSM in Home Assistant's **Improv via BLE** integration or another Improv client. Choose the network and submit its password. |
 | **M5 remote** | Configure the network on the [compatible remote](https://github.com/kinkyGameIndustry/OSSM-M5-Remote/tree/home-wifi-channel), select **WiFi** and press **Save**. The remote uses the router's channel for ESP-NOW. |
 | **Build settings** | Set `OSSM_WIFI_SSID` and `OSSM_WIFI_PASSWORD` in `.env` before flashing. |
@@ -178,12 +179,14 @@ channel 1. It retries the saved network every two minutes while stationary.
 
 1. On the same network, open [http://ossm.local/](http://ossm.local/). If the name does
    not resolve, use the IP address shown by the remote or serial log.
-2. Enter the **access key** when prompted, or scan the M5 remote's private viewer QR code.
+2. Use **Koppelhulp downloaden** to [pair over USB or Bluetooth](docs/web-flashing.md#pair-after-flashing),
+   scan the M5 remote's viewer QR code, or paste the private link or key.
    **Live** shows the rod and the last ten seconds of motion. Expand the chart to see the
    expected trajectory. **Preview** simulates a pattern locally. Switching to Preview leaves
    any running motion on the machine active.
 3. Choose **Live → Bediening ontgrendelen** (unlock controls) and enter the six-digit
-   control code. Use **Start**, **Pauze** (pause) or **Hervat** (resume) and the separate
+   control code if needed. When stopped, choose **Instellingen → Pincode wijzigen** to set your own PIN.
+   Use **Start**, **Pauze** (pause) or **Hervat** (resume) and the separate
    **Stop** button. Changes to the four sliders in Live apply to the machine.
 4. Open **Debug** for machine status, calibration and telemetry. The **Firmware** button
    shows the installed version and opens [Wi-Fi updates](docs/websocket-telemetry.md#firmware-updates).
@@ -222,8 +225,10 @@ restarts and firmware updates, so you read them once, for example in the
 [web flasher's console](docs/web-flashing.md#read-the-access-key-and-control-code). An app in
 control can change the code.
 
-Keep the QR code, logs and keys private. The viewer remembers accepted credentials in the
-browser. Use a trusted local network because the viewer page itself loads over HTTP.
+Keep the QR code, logs and keys private. The viewer remembers the accepted key. When
+entering a PIN you can choose to remember it too. Existing M5 links with a PIN still
+enable automatic control on reload. Use **Instellingen → Koppeling vergeten** to clear
+this browser's credentials. Use a trusted local network because the viewer loads over HTTP.
 See [security and credential handling](docs/websocket-telemetry.md#security).
 
 ### Building Apps

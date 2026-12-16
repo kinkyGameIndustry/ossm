@@ -1,6 +1,5 @@
-//! Compresses the viewer files with gzip and gives each an ETag, so a
-//! browser downloads them once (about 100 KB instead of 270 KB) and on a
-//! reload only asks whether they changed.
+//! Bundle the Live viewer into a single HTTP response. Other assets load on
+//! demand. Compress and fingerprint the exact bytes served at each URL.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -10,8 +9,11 @@ use flate2::{Compression, write::GzEncoder};
 
 /// `(URL path, file in assets/, content type)`
 const FILES: &[(&str, &str, &str)] = &[
-    ("/viewer.js", "viewer.js", "text/javascript; charset=utf-8"),
-    ("/updates.js", "updates.js", "text/javascript; charset=utf-8"),
+    (
+        "/ossm-setup.html",
+        "ossm-setup.html",
+        "text/html; charset=utf-8",
+    ),
     ("/", "index.html", "text/html; charset=utf-8"),
     ("/index.html", "index.html", "text/html; charset=utf-8"),
     (
@@ -31,16 +33,50 @@ const FILES: &[(&str, &str, &str)] = &[
     ),
 ];
 
+// Source modules also run directly in the simulator. The only static imports
+// in the viewer come from these two modules, already in scope in the bundle.
+fn live_page() -> String {
+    let html = include_str!("assets/index.html");
+    let secure = include_str!("assets/ossm-secure.js");
+    let updates = include_str!("assets/updates.js")
+        .strip_prefix(r#"import { sha256 } from "./ossm-secure.js";"#)
+        .expect("update the Live bundle imports");
+    let viewer = include_str!("assets/viewer.js")
+        .strip_prefix(r#"import { setupUpdates } from "./updates.js";"#)
+        .and_then(|js| {
+            js.trim_start()
+                .strip_prefix(r#"import { startSession, decodeKey } from "./ossm-secure.js";"#)
+        })
+        .expect("update the Live bundle imports");
+    let (before, after) = html
+        .split_once(r#"<script type="module" src="./viewer.js"></script>"#)
+        .expect("viewer script tag");
+    // Isolate viewer locals from the helpers in updates.js.
+    format!(
+        "{before}<script type=\"module\">\n{secure}\n{updates}\n{{\n{viewer}\n}}\n</script>{after}"
+    )
+}
+
 fn main() {
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
     let out_dir = std::env::var("OUT_DIR").expect("cargo sets OUT_DIR");
     let out_dir = Path::new(&out_dir);
     println!("cargo:rerun-if-changed=build.rs");
 
+    for file in ["index.html", "viewer.js", "updates.js", "ossm-secure.js"] {
+        println!("cargo:rerun-if-changed={}", assets.join(file).display());
+    }
+    let page = out_dir.join("index.html");
+    std::fs::write(&page, live_page()).expect("write Live page");
     let mut table = String::from("const ASSETS: &[Asset] = &[\n");
     for (path, file, content_type) in FILES {
-        let source = assets.join(file);
-        println!("cargo:rerun-if-changed={}", source.display());
+        let source = if *file == "index.html" {
+            page.clone()
+        } else {
+            let path = assets.join(file);
+            println!("cargo:rerun-if-changed={}", path.display());
+            path
+        };
         let body = std::fs::read(&source).unwrap_or_else(|e| panic!("{}: {e}", source.display()));
 
         let mut encoder = GzEncoder::new(Vec::new(), Compression::best());

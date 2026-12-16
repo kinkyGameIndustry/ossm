@@ -1,6 +1,6 @@
+import { sha256 } from "./ossm-secure.js";
 // The viewer is served over HTTP. Use the same SHA-256 as the encrypted
 // connection, including on phones where crypto.subtle needs HTTPS.
-import { sha256 } from "./ossm-secure.js";
 
 const repo = "kinkyGameIndustry/ossm";
 const $ = id => document.getElementById(id);

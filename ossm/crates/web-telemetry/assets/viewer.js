@@ -1,7 +1,3 @@
-// The pattern engine compiled to WebAssembly (bindings/trajectory-recorder):
-// the same code that runs on the machine and in the web simulator.
-import initRecorder, { TrajectoryRecorder } from "./trajectory_recorder.js";
-// The encrypted session with the machine (see docs/websocket-telemetry.md, "Security")
 import { setupUpdates } from "./updates.js";
 import { startSession, decodeKey } from "./ossm-secure.js";
 // ---- State ----
@@ -70,11 +66,15 @@ $("theme").onclick=()=>{
   root.classList.toggle("light"); renderTheme();
   try { localStorage.setItem("ossm-theme",root.classList.contains("light")?"light":"dark"); } catch {}
 };
-const titles={debug:"Debug",graphs:"Bewegingsgrafiek",options:"Instellingen",firmware:"Firmware"};
+const titles={access:"OSSM koppelen",debug:"Debug",graphs:"Bewegingsgrafiek",options:"Instellingen",firmware:"Firmware"};
 function openPanel(id) {
   $("heading").textContent=titles[id];
   for(const name of Object.keys(titles)) $(name+"Panel").hidden=id!==name;
   if(!$("sheet").open) $("sheet").showModal();
+  if (id === "graphs" || id === "debug") {
+    if (S.recorder) recompute();
+    else loadSim();
+  }
   $(id+"Panel").scrollTop=0;
   $("close").focus();
 }
@@ -83,20 +83,33 @@ for(const button of document.querySelectorAll("[data-panel]")) button.onclick=()
 $("close").onclick=()=>$("sheet").close();
 const ota=setupUpdates(S,send,renderControls);
 // ---- Simulation (firmware pattern code compiled to WebAssembly) ----
+let loadingSim = false, simFailed = false;
 async function loadSim() {
+  if (S.recorder || loadingSim) return;
+  loadingSim = true;
+  simFailed = false;
+  $("expTitle").textContent = "Simulator laden…";
+  $("stN").textContent = "Laden…";
   try {
+    const {default: initRecorder, TrajectoryRecorder} = await import("./trajectory_recorder.js");
     await initRecorder();
     S.recorder = new TrajectoryRecorder();
+    $("expTitle").textContent = "Verwacht traject";
     recompute(true);
   } catch (e) {
     console.error(e);
+    simFailed = true;
+    $("stN").textContent = "Niet beschikbaar";
     $("expTitle").textContent = "Simulator niet beschikbaar";
+  } finally {
+    loadingSim = false;
   }
 }
 let lastKey = "";
 function recompute(force) {
   if (!S.recorder) return;
-  const s = settings(), key = [s.pattern, s.depth, s.stroke, s.speed, s.sensation, S.duration].join();
+  if (S.mode === "live" && (!$("sheet").open || ($("graphsPanel").hidden && $("debugPanel").hidden))) return;
+  const s = settings(), key = [S.info.minPosition, S.info.maxPosition, s.pattern, s.depth, s.stroke, s.speed, s.sensation, S.duration].join();
   if (key === lastKey && !force) return;
   lastKey = key;
   const dt = S.recorder.timestep_ms(), n = Math.round(S.duration * 1000 / dt);
@@ -145,9 +158,14 @@ function renderPlayPause() {
   const live=S.mode==="live", action=playPauseAction();
   const unlocked=S.control && S.connected && !ota.busy;
   const showStop=unlocked && (live || !["idle","ready"].includes(S.device?.engine));
+  $("fixedPin").hidden = !unlocked || !!S.info.codeChange;
+  $("changePin").hidden = !unlocked || !S.info.codeChange;
+  $("access").hidden = !!S.key;
+  $("forget").hidden = !S.key;
+  $("forget").disabled = ota.busy || (S.control && S.status?.motor !== "disabled");
   $("ctrlBtn").hidden=!live || unlocked;
-  $("ctrlBtn").disabled=ota.busy || (S.connected && !S.info.control);
-  $("ctrlBtn").textContent=ota.busy?"Update bezig…":!S.connected?"Verbinden":S.info.control?"Bediening ontgrendelen":"Alleen kijken";
+  $("ctrlBtn").disabled=ota.busy || !!S.authPending || (S.connected && !S.info.control);
+  $("ctrlBtn").textContent=ota.busy?"Update bezig…":!S.key?"OSSM koppelen":!S.connected?"Verbinden":S.info.control?"Bediening ontgrendelen":"Alleen kijken";
   $("toggle").hidden=live && !unlocked;
   $("toggle").disabled=live && (!action || !!S.status?.fault || !S.status);
   const title=live ? action?.label || "Start" : S.playing ? "Pauze" : "Start";
@@ -182,7 +200,7 @@ function renderControls(){
   }
   $("duration").value=S.duration; $("durationV").value=S.duration+" s";fillRange($("duration"));
   $("modeNote").textContent=live
-    ? S.control?"Sleep de kop om handmatig te bewegen. Bij verbindingsverlies pauzeert de machine.":"Ontgrendel de bediening met de code van je afstandsbediening."
+    ? S.control?"Sleep de kop om handmatig te bewegen. Bij verbindingsverlies pauzeert de machine.":"Ontgrendel de bediening met je pincode."
     : "Preview draait lokaal. Een lopend patroon op de machine gaat door.";
   $("liveCard").hidden=!live;
   $("reset").disabled=live;
@@ -195,6 +213,7 @@ function renderControls(){
   ota.render();
 }
 for(const mode of ["live","preview"]) $(mode).onclick=()=>{
+  if(mode==="preview") loadSim();
   if(S.mode===mode)return;
   if(mode==="preview" && S.device) S.preview={...S.device};
   S.mode=mode; S.playing=mode==="preview"; S.playT=0;
@@ -270,13 +289,21 @@ function setControl(on) {
   if (on) ping();
   renderControls();
 }
-function authenticate() { if (S.code && S.info.control) send({type: "auth", code: S.code}); }
+function authenticate() {
+  if (!S.connected || !S.code || !S.info.control || S.authPending || S.control) return;
+  S.authPending = true;
+  $("accessSubmit").disabled = true;
+  renderPlayPause();
+  send({type:"auth",code:S.code});
+}
 
 $("ctrlBtn").onclick=()=>{
-  if(!S.connected){$("keyBtn").click();return;}
-  if(S.control||!S.info.control||ota.busy)return;
-  const code=prompt("Bedieningscode van de M5-afstandsbediening");
-  if(code){S.code=code.trim();authenticate();}
+  if (!S.key) return showAccess("pair");
+  if (!S.connected) {
+    if (!S.ws || S.ws.readyState === WebSocket.CLOSED) connect();
+    return;
+  }
+  if (!S.control && S.info.control && !ota.busy) showAccess("unlock");
 };
 $("toggle").onclick=()=>{
   if(S.mode==="preview"){S.playing=!S.playing;renderPlayPause();return;}
@@ -291,26 +318,135 @@ $("stop").onclick=$("sheetStop").onclick=()=>{
   cancelDrag();
   if(S.control) send({type:"stop"});
 };
-// A link from the remote's QR code carries the key and the code:
-// http://ossm.local/#key=<access key>&code=123456 (the part after # is never sent over the network)
-const hash = new URLSearchParams(location.hash.slice(1));
-if (hash.get("code")) S.code = hash.get("code");
-// Remembered once the machine accepted it, so a reload takes control again
-else { try { S.code = localStorage.getItem("ossm-code"); S.codeRemembered = !!S.code; } catch (e) {} }
-// Remembered once the machine accepted it
-S.keyText = hash.get("key") || "";
-if (!decodeKey(S.keyText)) { try { S.keyText = localStorage.getItem("ossm-key") || ""; } catch (e) {} }
-S.key = decodeKey(S.keyText);
-if (location.hash) history.replaceState(null, "", location.pathname);
-function askKey(reason) {
-  const text = prompt(`${reason}\n\nToegangssleutel (43 tekens) uit de QR-code van de M5 of het opstartlogboek`);
-  const key = text && decodeKey(text);
-  if (!key) return false;
-  S.key = key; S.keyText = text.trim();
-  return true;
+// The M5 and setup helper put credentials in the URL fragment. Never mix a
+// new device's key with the PIN remembered for another device on this host.
+const validPin = value => /^[0-9]{6}$/.test(value);
+function restoreAccess() {
+  const hash = new URLSearchParams(location.hash.slice(1));
+  if (location.hash) history.replaceState(null, "", location.pathname);
+  let savedKey = "", savedPin;
+  try {
+    savedKey = localStorage.getItem("ossm-key") || "";
+    savedPin = localStorage.getItem("ossm-code");
+  } catch {}
+  S.keyText = hash.get("key") ?? savedKey;
+  S.key = decodeKey(S.keyText);
+  S.setup = hash.get("setup") === "1";
+  const pin = hash.get("code") ?? (S.keyText === savedKey ? savedPin : null);
+  S.code = S.key && validPin(pin) ? pin : null;
+  S.codeRemembered = !!S.code && !hash.has("code");
+  S.remember = !!S.code && !S.setup;
 }
-$("keyBtn").onclick = () => { if(!askKey("Toegangssleutel van de OSSM")) return;
-  if(!S.ws || S.ws.readyState===WebSocket.CLOSED) connect(); else S.ws.close(); };
+function rememberPin() {
+  try {
+    if (localStorage.getItem("ossm-key") !== S.keyText) return;
+    if (S.remember) localStorage.setItem("ossm-code", S.code);
+    else localStorage.removeItem("ossm-code");
+  } catch {}
+}
+function forgetAccess() {
+  try {
+    if (localStorage.getItem("ossm-key") === S.keyText) {
+      localStorage.removeItem("ossm-code");
+      localStorage.removeItem("ossm-key");
+    }
+  } catch {}
+  S.key = S.code = null;
+  S.keyText = "";
+  S.remember = S.codeRemembered = S.setup = false;
+}
+const accessOpen = () => $("sheet").open && !$("accessPanel").hidden;
+function showAccess(mode, message = "") {
+  const pair = mode === "pair", change = mode === "change";
+  S.accessMode = mode;
+  $("accessPanel").reset();
+  $("helper").hidden = change;
+  $("pairFields").hidden = !pair;
+  $("accessKey").required = pair;
+  $("pin").required = !pair;
+  $("repeatRow").hidden = !change;
+  $("repeatPin").required = change;
+  $("remember").checked = S.remember;
+  $("pinLabel").textContent = change ? "Nieuwe pincode · 6 cijfers" : pair ? "Pincode · optioneel" : "Pincode · 6 cijfers";
+  $("accessNote").textContent = pair ? "Koppel één keer om Live te gebruiken. Dit apparaat onthoudt de sleutel." :
+    change ? "Kies 6 cijfers voor de bediening. Gebruik de nieuwe pincode ook op je andere apparaten." :
+    "Vul de pincode van je OSSM in. Je vindt deze ook via de koppelhulp of de M5.";
+  $("accessSubmit").textContent = pair ? "Koppelen" : change ? "Pincode opslaan" : "Ontgrendelen";
+  $("accessSubmit").disabled = !!S.pendingPin || S.authPending;
+  $("accessMessage").textContent = message;
+  openPanel("access");
+  $("heading").textContent = pair ? "OSSM koppelen" : change ? "Kies je eigen pincode" : "Bediening ontgrendelen";
+  if (!pair) $("pin").focus();
+}
+$("sheet").addEventListener("close", () => $("accessPanel").reset());
+$("access").onclick = () => showAccess("pair");
+$("changePin").onclick = () => showAccess("change");
+$("forget").onclick = () => {
+  if (!confirm("De sleutel en pincode van deze OSSM uit deze browser verwijderen? Je moet daarna opnieuw koppelen.")) return;
+  forgetAccess();
+  location.reload();
+};
+$("accessPanel").onsubmit = event => {
+  event.preventDefault();
+  const pin = $("pin").value;
+  const error = message => $("accessMessage").textContent = message;
+  if (S.accessMode === "pair") {
+    const value = $("accessKey").value.trim();
+    const link = new URLSearchParams(value.split("#")[1] || "");
+    const keyText = link.get("key") || value;
+    const key = decodeKey(keyText);
+    if (!key) return error("Controleer de koppellink of de toegangssleutel.");
+    S.key = key;
+    S.keyText = keyText;
+    S.code = pin || (validPin(link.get("code")) ? link.get("code") : null);
+    S.setup = link.get("setup") === "1";
+    S.remember = $("remember").checked;
+    S.codeRemembered = false;
+    $("sheet").close();
+    connect();
+  } else if (S.accessMode === "unlock") {
+    if (!S.connected) return error("Wacht tot de OSSM weer verbonden is.");
+    if (S.control || S.authPending) return;
+    S.code = pin;
+    S.remember = $("remember").checked;
+    S.codeRemembered = false;
+    S.authRetries = 0;
+    authenticate();
+  } else if (S.accessMode === "change") {
+    if (pin !== $("repeatPin").value) return error("De pincodes komen niet overeen.");
+    if (!S.control || !S.connected || !S.info.codeChange || ota.busy) return error("Ontgrendel eerst de bediening.");
+    if (S.pendingPin) return;
+    S.pendingPin = {pin, remember: $("remember").checked};
+    $("accessSubmit").disabled = true;
+    $("accessMessage").textContent = "Opslaan…";
+    send({type:"code",code:pin});
+  }
+};
+function pinReply(m) {
+  if (!S.pendingPin) return;
+  const {pin, remember} = S.pendingPin;
+  S.pendingPin = null;
+  if (m.ok) {
+    S.code = pin;
+    S.remember = remember;
+    rememberPin();
+  }
+  if (!accessOpen() || S.accessMode !== "change") return;
+  $("accessSubmit").disabled = false;
+  if (m.ok) {
+    $("sheet").close();
+    setConn("Pincode opgeslagen", true);
+    setTimeout(() => {
+      if (S.connected && $("conn").textContent === "Pincode opgeslagen") setConn("Verbonden", true);
+    }, 2500);
+  } else {
+    $("accessMessage").textContent = {
+      fixed:"De pincode ligt vast in deze firmware.", moving:"Stop de OSSM voordat je de pincode wijzigt.",
+      disconnected:"Verbinding verbroken. Controleer bij het opnieuw koppelen welke pincode is opgeslagen.",
+      store_failed:"Opslaan op de OSSM mislukt.", invalid:"Gebruik precies 6 cijfers."
+    }[m.reason] || "De pincode kon niet worden gewijzigd.";
+  }
+}
 $("duration").oninput = e => { S.duration = +e.target.value; renderControls(); recompute(); };
 $("reset").onclick = () => { S.preview = {...DEFAULTS}; S.duration = DEFAULTS.duration; renderControls(); recompute(); };
 for (const cb of document.querySelectorAll("[data-s]")) cb.onchange = () => { S.series[cb.dataset.s] = cb.checked; };
@@ -320,19 +456,31 @@ function setConn(text, on) { $("conn").textContent = text; $("conn").className =
 let reconnect;
 function connect() {
   clearTimeout(reconnect);
+  if (!S.key) {
+    setConn("Niet gekoppeld", false);
+    showAccess("pair");
+    return;
+  }
+  setConn("Verbinden…", false);
   const ws = new WebSocket(`ws://${location.host}/ws`);
   ws.binaryType = "arraybuffer";
   S.ws = ws; S.session = null;
   ws.onopen = () => setConn("Verbinden…", false);
   ws.onclose = ev => {
+    clearTimeout(S.authTimer);
+    S.authPending = false;
+    $("accessSubmit").disabled = false;
+    if (S.pendingPin) pinReply({ok:false,reason:"disconnected"});
     S.connected = false; S.offset = null; S.live = []; S.late = []; S.session = null; S.status = null;
     S.device=null; S.lastMotion=null; ota.disconnect();
     setControl(false);
     renderStatus();
-    if (ev.code === 4001) { try { if (localStorage.getItem("ossm-key") === S.keyText) localStorage.removeItem("ossm-key"); } catch (e) {} }
-    if (ev.code === 4001 && !askKey("Deze sleutel past niet bij de machine.")) {
-      setConn("Foute sleutel", false);
-      return; // reconnects after a new key via 🔑
+    if (ev.code === 4001) {
+      forgetAccess();
+      renderPlayPause();
+      setConn("Niet gekoppeld", false);
+      showAccess("pair", "Deze toegangssleutel past niet bij de OSSM.");
+      return;
     }
     setConn("Offline", false);
     reconnect=setTimeout(connect, 1000);
@@ -342,7 +490,6 @@ function connect() {
       // Only the handshake is plain text: the machine sends a salt, the page proves it knows the key
       const m = JSON.parse(ev.data);
       if (m.type !== "handshake" || !m.salt) return;
-      if (!S.key && !askKey("Voer de toegangssleutel in.")) { setConn("Geen sleutel", false); ws.onclose = null; ws.close(); return; }
       S.session = startSession(S.key, m);
       ws.send(S.session.reply);
       return;
@@ -355,33 +502,45 @@ function connect() {
 function handle(m) {
     if (m.type === "hello") {
       S.connected = true; setConn("Verbonden", true);
-      try { localStorage.setItem("ossm-key", S.keyText); } catch (e) {}
+      try {
+        if (localStorage.getItem("ossm-key") !== S.keyText) localStorage.removeItem("ossm-code");
+        localStorage.setItem("ossm-key", S.keyText);
+      } catch {}
       S.info = m; $("stFw").textContent = `protocol ${m.protocol}`; renderControls(); recompute(true);
       S.authRetries = 3; authenticate();
     } else if (m.type === "update") {
       ota.reply(m);
+    } else if (m.type === "code") {
+      pinReply(m);
     } else if (m.type === "auth") {
+      S.authPending = false;
+      $("accessSubmit").disabled = false;
       if (m.ok) {
         setControl(true);
-        try { localStorage.setItem("ossm-code", S.code); } catch (e) {}
+        rememberPin();
+        if (S.setup && S.info.codeChange) showAccess("change");
+        else if (accessOpen()) $("sheet").close();
+        S.setup = false;
       } else if (m.reason === "busy" && S.authRetries > 0) {
         // After a reconnect the old connection holds control until the machine notices it is gone (2 s)
         S.authRetries--;
-        setTimeout(authenticate, 1500);
+        S.authTimer = setTimeout(authenticate, 1500);
       } else {
         const quiet = S.codeRemembered && m.reason !== "code";
-        if (m.reason === "code") { try { localStorage.removeItem("ossm-code"); } catch (e) {} }
+        if (m.reason === "code") { S.remember = false; rememberPin(); }
         S.code = null; S.codeRemembered = false; setControl(false);
         // A remembered code that meets another controlling page just leaves this one watching
-        if (!quiet) alert({code: "Onjuiste bedieningscode.", busy: "Een andere app heeft de bediening.", disabled: "Bediening uitgeschakeld."}[m.reason] || "Bediening geweigerd.");
+        if (!quiet) showAccess("unlock", {code: "Onjuiste pincode.", busy: "Een andere app heeft de bediening.", disabled: "Bediening uitgeschakeld."}[m.reason] || "Bediening geweigerd.");
       }
     } else if (m.type === "control" && m.state === "lost") {
       // The machine stopped: take control back so the buttons stay, but do not restart it
+      pinReply({ok:false});
       setControl(false);
       S.notice = "Verbinding onderbroken";
       renderControls();
       S.authRetries = 3; authenticate();
     } else if (m.type === "error") {
+      pinReply({ok:false});
       console.warn("OSSM:", m.message);
     } else if (m.type === "status") {
       S.status = m; ota.status(); renderPlayPause();
@@ -677,7 +836,7 @@ function frame() {
       cursor=S.playT;
       pos=interp(cursor,i=>e.t[i],i=>e.p[i],e.n);
       overview(e.n,expected,0,total,{t:cursor,p:pos});
-    } else state="Preview laden…";
+    } else state=simFailed?"Tik op Preview om opnieuw te laden":"Preview laden…";
     if(engine==="playing" || engine==="manual" || engine==="homing") state="OSSM actief";
   }
   if(S.status?.fault) state=FAULT[S.status.fault] || "Motorfout";
@@ -686,7 +845,7 @@ function frame() {
   drawMachine(pos);
   if(expanded && e?.n) drawChart($("expChart"),e.n,expected,0,e.t[e.n-1],0,cursor);
 }
+restoreAccess();
 renderControls();
-loadSim();
 connect();
 requestAnimationFrame(frame);
