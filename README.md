@@ -70,11 +70,11 @@ Motors: 57AIM series (RS485/Modbus or step/dir).
 ## Installing The Firmware
 
 Download the pre-built image for your ESP32-S3 board from
-[OSSM Firmware v2.2.4](https://github.com/kinkyGameIndustry/ossm/releases/tag/v2.2.4).
+[OSSM Firmware v2.2.7](https://github.com/kinkyGameIndustry/ossm/releases/tag/v2.2.7).
 The [web flashing guide](docs/web-flashing.md) shows how to upload it over USB and
 configure Wi-Fi from Android or iPhone.
 
-**Coming from v2.0.0 or older?** Flash v2.2.4 once over USB. It brings a new partition table with
+**Coming from v2.0.0 or older?** Flash v2.2.7 once over USB. It brings a new partition table with
 two firmware slots, which only a USB flash can write. After that,
 [updates go over WiFi](docs/websocket-telemetry.md#firmware-updates).
 
