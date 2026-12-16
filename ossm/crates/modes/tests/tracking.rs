@@ -17,6 +17,7 @@ struct Drive {
     enabled: Cell<bool>,
     actual: Cell<f64>,
     reads: Cell<usize>,
+    current_reads: Cell<usize>,
     command: Cell<f64>,
     jammed: Cell<bool>,
     obstruction: Cell<Option<f64>>,
@@ -57,9 +58,12 @@ impl Board for &Drive {
     async fn position_mm(&mut self) -> Result<f64, ()> {
         Ok(self.actual.get())
     }
-    async fn feedback(&mut self, _: bool) -> Result<Option<(f64, Option<f32>)>, ()> {
+    async fn feedback(&mut self, current: bool) -> Result<Option<(f64, Option<f32>)>, ()> {
         self.reads.set(self.reads.get() + 1);
-        Ok(Some((self.actual.get(), Some(0.3))))
+        if current {
+            self.current_reads.set(self.current_reads.get() + 1);
+        }
+        Ok(Some((self.actual.get(), current.then_some(0.3))))
     }
     async fn recovery_limits(&mut self, limits: Option<(f64, f64)>) -> Result<(), ()> {
         self.recovery.set(limits);
@@ -144,6 +148,43 @@ fn torque_yields_reverses_and_respects_stop() {
             patterns.send(PatternEvent::Stop);
             wait_for(EnginePhase::Idle).await;
         }
+        // At the reported speed, observe the same 20-tick slots as the
+        // physical timing trace. Current must never precede a moving command.
+        patterns.update(PatternUpdate::Speed(0.33)).unwrap();
+        patterns.send(PatternEvent::Play(torque));
+        wait_for(EnginePhase::Playing(torque)).await;
+        let mut samples = observer.subscribe_samples().unwrap();
+        let initial_reads = drive.current_reads.get();
+        let mut moving = 0;
+        for _ in 0..200 {
+            Timer::after_millis(10).await;
+            let sample = samples.try_next_message_pure().unwrap();
+            if sample.phase == MotionPhase::Moving && sample.feedback.is_some() {
+                moving += 1;
+                assert_eq!(sample.feedback.unwrap().current_a, None);
+            }
+        }
+        assert!(moving > 170);
+        assert_eq!(drive.current_reads.get(), initial_reads);
+        patterns.send(PatternEvent::Pause);
+        while observer.state().phase != MotionPhase::Paused {
+            Timer::after_millis(10).await;
+        }
+        Timer::after_millis(250).await;
+        assert!(drive.current_reads.get() > initial_reads);
+        let paused_reads = drive.current_reads.get();
+        patterns.send(PatternEvent::Resume);
+        wait_for(EnginePhase::Playing(torque)).await;
+        Timer::after_millis(300).await;
+        assert_eq!(drive.current_reads.get(), paused_reads);
+        let mut latest = None;
+        while let Some(sample) = samples.try_next_message_pure() {
+            latest = Some(sample);
+        }
+        assert_eq!(latest.unwrap().feedback.unwrap().current_a, None);
+        drop(samples);
+        patterns.send(PatternEvent::Stop);
+        wait_for(EnginePhase::Idle).await;
         // The real Torque pattern must keep cycling when only one direction
         // is obstructed. The output follows a lower Sensation even mid-recovery.
         patterns.update(PatternUpdate::Speed(0.2)).unwrap();

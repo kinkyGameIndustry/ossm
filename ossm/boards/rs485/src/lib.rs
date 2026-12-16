@@ -91,7 +91,8 @@ impl<M: Rs485Motor + SelfHoming> Board for Rs485Board<M> {
     }
 
     async fn feedback(&mut self, current: bool) -> Result<Option<(f64, Option<f32>)>, Self::Error> {
-        let mm = self.position_mm().await?;
+        let steps = self.motor.read_feedback_position().await.map_err(BoardError::Motor)?;
+        let mm = self.mechanical.steps_to_mm(steps, self.motor.steps_per_rev());
         let amps = if current {
             Some(self.motor.read_current_amps().await.map_err(BoardError::Motor)?)
         } else {

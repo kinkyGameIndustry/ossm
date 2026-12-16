@@ -454,7 +454,11 @@ impl<'a, B: Board> MotionController<'a, B> {
             self.feedback = None;
             return self.tick().await;
         };
-        let sample_current = self.updates % 20 == 0 && self.recovery.is_none();
+        // The extra current read costs a full RS485 transaction. Never put it
+        // ahead of a position command, recovery, braking or a queued resume.
+        let paused = self.state == MotionState::Paused;
+        let sample_current = paused && self.updates % 20 == 0
+            && self.channels.state_cmd.is_empty() && self.channels.move_cmd.is_empty();
         let Some((actual, amps)) = self.board.feedback(sample_current).await? else {
             if self.recovery.is_some() || self.blocked_direction.is_some() {
                 self.drive_fault(crate::fault::Fault::MotorUnresponsive).await;
@@ -475,7 +479,11 @@ impl<'a, B: Board> MotionController<'a, B> {
         self.feedback = Some(Feedback {
             position_mm: actual,
             error_mm: error,
-            current_a: amps.or_else(|| self.feedback.and_then(|f| f.current_a)),
+            current_a: if paused {
+                amps.or_else(|| self.feedback.and_then(|f| f.current_a))
+            } else {
+                None
+            },
             recovering,
         });
 
@@ -1238,6 +1246,9 @@ impl<'a, B: Board> MotionController<'a, B> {
             self.cancel_background();
         }
         self.state = new_state;
+        if new_state != MotionState::Paused && let Some(sample) = &mut self.feedback {
+            sample.current_a = None;
+        }
         // A motor switched off (or homed) may come back with its default torque
         if matches!(new_state, MotionState::Disabled | MotionState::PostHome) {
             self.applied_torque = None;

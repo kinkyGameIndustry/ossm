@@ -266,6 +266,14 @@ impl<T: ModbusTransport, D: DelayNs> Motor for Motor57AIM<Modbus<T>, D> {
 }
 
 impl<T: ModbusTransport, D: DelayNs> Rs485Motor for Motor57AIM<Modbus<T>, D> {
+    async fn read_feedback_position(&mut self) -> Result<i32, Self::Error> {
+        let regs = self.interface.transport.read_feedback_pair(
+            self.interface.device_addr,
+            RwRegister::AbsolutePositionLowU16 as u16,
+        ).await?;
+        Ok(((regs[1] as i32) << 16) | regs[0] as i32)
+    }
+
     async fn read_current_amps(&mut self) -> Result<f32, Self::Error> {
         Motor57AIM::read_current_amps(self).await
     }

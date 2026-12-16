@@ -372,7 +372,7 @@ the motor in that update. The motor follows it closely.
 | `torque`       | 0..1  | Last applied output limit, zero when disabled |
 | `measured` | mm | Optional absolute drive position at the start of the tick, in the same coordinates as `position` |
 | `errorMm` | mm | Previous position command minus the measured position |
-| `currentA` | A | Latest sampled drive supply current, when available |
+| `currentA` | A | Drive supply current, only sampled in Torque while paused |
 | `recovering` | boolean | The normal trajectory is suspended during catch-up |
 | `w`            | µs    | Real time the sample was taken. Steps larger than 10 ms show the loop running late |
 | `busy`         | µs    | How long the previous motion controller update took (board I/O and planning); above 10 000 the loop runs late |
@@ -523,8 +523,9 @@ defaults applied at every restart. These settings, feedback polling and recovery
 apply only to the Torque pattern. Its output uses the lower of the pattern limit
 and the configured ceiling. Other patterns, manual control and homing are unaffected.
 Leaving Torque brakes the current move. Switching during recovery disables the
-motor and returns to idle. The drive reports supply
-current and position. Force at the rod is not measured.
+motor and returns to idle. Torque reads the encoder before each position
+command. The extra supply current read takes place only while paused, so it
+cannot periodically delay position commands. Force at the rod is not measured.
 
 When the drive falls behind, the controller suspends the trajectory and follows
 the measured position with a command lead of at most 1 mm during recovery.

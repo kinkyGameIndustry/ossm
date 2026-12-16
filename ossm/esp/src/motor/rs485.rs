@@ -49,7 +49,8 @@ pub async fn build(config: Config) -> Result<Motor, Fault> {
     // touching UART1 registers concurrently.
     unsafe { crate::rs485::enable_uart1_rs485(config.rs485_de) };
 
-    let transport = Rs485ModbusTransport::new(NonBlockingUart(uart), BusyDelay);
+    let transport = Rs485ModbusTransport::new(NonBlockingUart(uart), BusyDelay)
+        .with_baudrate(TARGET_BAUD_RATE.as_int());
     provision(
         transport,
         DEFAULT_DEVICE_ADDR,
