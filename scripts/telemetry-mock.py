@@ -41,6 +41,7 @@ FILES = {
 }
 
 MIN_POS, MAX_POS, MAX_VEL, MAX_ACC, RATE_HZ = 10.0, 190.0, 600.0, 30000.0, 100
+TRACKING = {"output": 100, "speed": 20, "accel": 100, "error": 6, "stall": 500}
 STATE = {"engine": "playing", "pattern": 0, "depth": 0.8, "stroke": 0.6, "speed": 0.4, "sensation": 0.0}
 # Unlocks control, like the code the machine makes at first start (`--code`)
 CONTROL_CODE = "123456"
@@ -123,6 +124,15 @@ def handle_message(text: str, session: dict) -> list:
         return [{"type": "auth", "ok": True}]
     if CONTROLLER != session["id"]:
         return [{"type": "error", "message": "not in control"}]
+    if kind == "tracking":
+        bounds = {"output": (5, 100), "speed": (5, 40), "accel": (50, 300),
+                  "error": (2, 10), "stall": (250, 1000)}
+        ok = STATE["engine"] == "idle" and all(
+            isinstance(m.get(k), int) and low <= m[k] <= high
+            for k, (low, high) in bounds.items())
+        if ok:
+            TRACKING.update({k: m[k] for k in bounds})
+        return [{"type": "tracking", "ok": ok}]
     if kind == "code":
         if FIXED_CODE:
             return [{"type": "code", "ok": False, "reason": "fixed"}]
@@ -277,7 +287,7 @@ async def stream(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> 
                 # Like the firmware: no pattern while the engine is idle
                 active = STATE["engine"] in ("playing", "paused", "homing")
                 state = {**STATE, "pattern": STATE["pattern"] if active else None}
-                send({"type": "state", **state})
+                send({"type": "state", "tracking": TRACKING, **state})
             if STATE["engine"] == "playing":
                 PHASE += 2 * math.pi * (0.2 + 1.2 * STATE["speed"]) / RATE_HZ / max(1, CLIENTS)
             send({**motion(time.monotonic() - START), "torque": 1.0})

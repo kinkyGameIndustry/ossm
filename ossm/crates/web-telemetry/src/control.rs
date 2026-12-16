@@ -113,6 +113,7 @@ pub enum Command<'a> {
     Move(f64),
     /// Change the control code (6 digits)
     SetCode(&'a str),
+    Tracking(ossm::tracking::Settings),
     /// Announce a firmware image (see [`crate::update`]): its size in bytes
     /// and its SHA-256
     Update { size: u32, sha256: [u8; 32] },
@@ -134,6 +135,20 @@ pub fn parse(text: &str) -> Option<Command<'_>> {
         "pause" => Some(Command::Pause),
         "resume" => Some(Command::Resume),
         "stop" => Some(Command::Stop),
+        "tracking" => {
+            let integer = |name| {
+                let value = number_field(text, name)?;
+                (value == value as u16 as f64).then_some(value as u16)
+            };
+            let settings = ossm::tracking::Settings {
+                output_pct: integer("output")?,
+                speed_mm_s: integer("speed")?,
+                acceleration_mm_s2: integer("accel")?,
+                error_mm: integer("error")?,
+                stall_ms: integer("stall")?,
+            };
+            settings.valid().then_some(Command::Tracking(settings))
+        }
         "update" => {
             let size = number_field(text, "size")?;
             let sha256 = crate::update::parse_hex::<32>(string_field(text, "sha256")?)?;
@@ -194,6 +209,15 @@ fn number_field(text: &str, key: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_tracking_limits_as_a_single_validated_set() {
+        let config = r#"{"type":"tracking","output":100,"speed":20,"accel":100,"error":6,"stall":500}"#;
+        assert_eq!(parse(config), Some(Command::Tracking(ossm::tracking::Settings::DEFAULT)));
+        for (old, bad) in [(":100,", ":101,"), (":20,", ":0,"), (":6,", ":2.5,"), (":500}", ":5000}")] {
+            assert_eq!(parse(&config.replacen(old, bad, 1)), None);
+        }
+    }
 
     #[test]
     fn parses_commands() {

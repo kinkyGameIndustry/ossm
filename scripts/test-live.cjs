@@ -68,6 +68,18 @@ async function live(browser, fixed) {
   assert.equal(await page.inputValue("#pattern"), "1");
   await click("stop");
   await page.waitForSelector("#state:text('Gestopt')");
+  await click("options");
+  await click("tracking");
+  await page.fill("#trackingPanel input[name=speed]","15");
+  await click("applyTracking");
+  await page.waitForSelector("#trackingMessage:text('Toegepast')");
+  await click("close");
+  await page.reload();
+  await visible("stop");
+  await click("options");
+  await click("tracking");
+  assert.equal(await page.inputValue("#trackingPanel input[name=speed]"),"15");
+  await click("close");
   await click("preview");
   await page.waitForFunction(() => /^\d/.test(document.querySelector("#stN").textContent));
   await click("graphs");

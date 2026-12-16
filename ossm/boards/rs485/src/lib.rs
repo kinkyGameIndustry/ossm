@@ -90,6 +90,25 @@ impl<M: Rs485Motor + SelfHoming> Board for Rs485Board<M> {
             .steps_to_mm(steps, self.motor.steps_per_rev()))
     }
 
+    async fn feedback(&mut self, current: bool) -> Result<Option<(f64, Option<f32>)>, Self::Error> {
+        let mm = self.position_mm().await?;
+        let amps = if current {
+            Some(self.motor.read_current_amps().await.map_err(BoardError::Motor)?)
+        } else {
+            None
+        };
+        Ok(Some((mm, amps)))
+    }
+
+    async fn recovery_limits(&mut self, limits: Option<(f64, f64)>) -> Result<(), Self::Error> {
+        let scale = 60.0 / self.mechanical.mm_per_rev() as f64;
+        let motor_limits = limits.map(|(speed, accel)| (
+            (speed * scale).clamp(1.0, 3000.0) as u16,
+            (accel * scale).clamp(1.0, 50000.0) as u16,
+        ));
+        self.motor.tracking_limits(motor_limits).await.map_err(BoardError::Motor)
+    }
+
     async fn tick(&mut self) -> Result<(), Self::Error> {
         Ok(())
     }

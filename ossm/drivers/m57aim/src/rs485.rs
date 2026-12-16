@@ -266,6 +266,21 @@ impl<T: ModbusTransport, D: DelayNs> Motor for Motor57AIM<Modbus<T>, D> {
 }
 
 impl<T: ModbusTransport, D: DelayNs> Rs485Motor for Motor57AIM<Modbus<T>, D> {
+    async fn read_current_amps(&mut self) -> Result<f32, Self::Error> {
+        Motor57AIM::read_current_amps(self).await
+    }
+
+    async fn tracking_limits(&mut self, limits: Option<(u16, u16)>) -> Result<(), Self::Error> {
+        // Keep the output limit intact, including a lower Torque pattern setting.
+        if let Some((rpm, ramp)) = limits {
+            self.set_speed(rpm).await?;
+            self.set_acceleration(ramp).await
+        } else {
+            self.set_acceleration(OPERATING_ACCELERATION).await?;
+            self.set_speed(OPERATING_SPEED_RPM).await
+        }
+    }
+
     async fn set_dir_polarity(&mut self, reverse: bool) -> Result<(), Self::Error> {
         Motor57AIM::set_dir_polarity(self, reverse).await
     }

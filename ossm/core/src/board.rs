@@ -88,6 +88,16 @@ pub trait Board {
     /// is computed from the step count.
     async fn position_mm(&mut self) -> Result<f64, Self::Error>;
 
+    /// Absolute position from the drive, plus an optional current sample.
+    async fn feedback(&mut self, _current: bool) -> Result<Option<(f64, Option<f32>)>, Self::Error> {
+        Ok(None)
+    }
+
+    /// Apply recovery limits at the drive. None restores normal tracking.
+    async fn recovery_limits(&mut self, _limits: Option<(f64, f64)>) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
     /// Periodic housekeeping, called every tick.
     ///
     /// Called every tick *before* `set_position()`. Use this for:

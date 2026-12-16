@@ -68,6 +68,11 @@ impl MotionSender {
         self.send_state(StateCommand::Pause).await
     }
 
+    /// Brake and forget the last drag target, including any interrupted recovery.
+    pub async fn end_manual(&self) -> StateResponse {
+        self.send_state(StateCommand::EndManual).await
+    }
+
     pub async fn resume(&self) -> StateResponse {
         self.send_state(StateCommand::Resume).await
     }

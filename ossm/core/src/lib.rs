@@ -19,6 +19,7 @@ pub mod range;
 mod receiver;
 mod sender;
 mod state;
+pub mod tracking;
 pub mod transport;
 
 pub use board::Board;

@@ -66,7 +66,7 @@ $("theme").onclick=()=>{
   root.classList.toggle("light"); renderTheme();
   try { localStorage.setItem("ossm-theme",root.classList.contains("light")?"light":"dark"); } catch {}
 };
-const titles={access:"OSSM koppelen",debug:"Debug",graphs:"Bewegingsgrafiek",options:"Instellingen",firmware:"Firmware"};
+const titles={tracking:"Kracht en herstel",access:"OSSM koppelen",debug:"Debug",graphs:"Bewegingsgrafiek",options:"Instellingen",firmware:"Firmware"};
 function openPanel(id) {
   $("heading").textContent=titles[id];
   for(const name of Object.keys(titles)) $(name+"Panel").hidden=id!==name;
@@ -75,6 +75,12 @@ function openPanel(id) {
     if (S.recorder) recompute();
     else loadSim();
   }
+  if (id === "tracking" && S.tracking) {
+    for (const [key,value] of Object.entries(S.tracking))
+      $("trackingPanel").elements.namedItem(key).value=value;
+    $("trackingMessage").textContent="";
+    renderTracking();
+  }
   $(id+"Panel").scrollTop=0;
   $("close").focus();
 }
@@ -82,6 +88,22 @@ for(const id of Object.keys(titles)) $(id).onclick=()=>openPanel(id);
 for(const button of document.querySelectorAll("[data-panel]")) button.onclick=()=>openPanel(button.dataset.panel);
 $("close").onclick=()=>$("sheet").close();
 const ota=setupUpdates(S,send,renderControls);
+function renderTracking() {
+  $("tracking").hidden=!S.tracking;
+  const stopped=S.status?.motor==="disabled" && S.device?.engine==="idle";
+  const allowed=S.tracking && S.control && stopped && !ota.busy && !S.status.fault;
+  $("applyTracking").disabled=!allowed;
+  for (const input of $("trackingPanel").querySelectorAll("input")) input.disabled=!allowed;
+  if (!allowed) $("trackingMessage").textContent="Ontgrendel de bediening en druk op Stop om te wijzigen.";
+  else if ($("trackingMessage").textContent.startsWith("Ontgrendel")) $("trackingMessage").textContent="";
+}
+$("trackingPanel").onsubmit=e=>{
+  e.preventDefault();
+  if ($("applyTracking").disabled) return;
+  const values=Object.fromEntries(Array.from(new FormData(e.target), ([k,v])=>[k, Number(v)]));
+  $("trackingMessage").textContent="Bevestiging afwachten…";
+  send({type:"tracking",...values});
+};
 // ---- Simulation (firmware pattern code compiled to WebAssembly) ----
 let loadingSim = false, simFailed = false;
 async function loadSim() {
@@ -156,6 +178,7 @@ function playPauseAction() {
 }
 
 function renderPlayPause() {
+  renderTracking();
   const live=S.mode==="live", action=playPauseAction();
   const unlocked=S.control && S.connected && !ota.busy;
   const showStop=unlocked && (live || !["idle","ready"].includes(S.device?.engine));
@@ -473,7 +496,7 @@ function connect() {
     $("accessSubmit").disabled = false;
     if (S.pendingPin) pinReply({ok:false,reason:"disconnected"});
     S.connected = false; S.offset = null; S.live = []; S.late = []; S.session = null; S.status = null;
-    S.device=null; S.lastMotion=null; ota.disconnect();
+    S.tracking=null; S.device=null; S.lastMotion=null; ota.disconnect();
     setControl(false);
     renderStatus();
     if (ev.code === 4001) {
@@ -509,6 +532,8 @@ function handle(m) {
       } catch {}
       S.info = m; $("stFw").textContent = `protocol ${m.protocol}`; renderControls(); recompute(true);
       S.authRetries = 3; authenticate();
+    } else if (m.type === "tracking") {
+      $("trackingMessage").textContent=m.ok?"Toegepast tot de volgende herstart.":"Stop de motor en probeer opnieuw.";
     } else if (m.type === "update") {
       ota.reply(m);
     } else if (m.type === "code") {
@@ -555,13 +580,15 @@ function handle(m) {
       ping();
       const now = performance.now(), dev = m.t / 1000;
       S.offset = S.offset === null ? now - dev : Math.min(S.offset + 0.001, now - dev);
-      S.live.push({t: dev, p: m.position, v: m.velocity, a: m.acceleration});
+      S.live.push({t: dev, p: m.measured ?? m.position, v: m.velocity, a: m.acceleration});
       S.late.push(now - S.offset - dev);
       if (S.late.length > LATE_WINDOW) S.late.shift();
       while (S.live.length && S.live[0].t < dev - (LIVE_WINDOW_S + 1) * 1000) S.live.shift();
       S.count++;
+      if (m.recovering && S.dragging) cancelDrag();
       S.lastMotion = m;
     } else if (m.type === "state") {
+      S.tracking=m.tracking;
       const pct = x => Math.round(x * 100);
       S.device = {
         // Keep showing the last pattern while the engine is idle
@@ -583,11 +610,11 @@ function handle(m) {
 }
 const MOTOR = {disabled: "Off", enabled: "On", ready: "Ready", moving: "Moving", stopping: "Stopping", paused: "Paused"};
 const HOMING = {not_homed: "Not calibrated", homing: "Calibrating…", homed: "Calibrated", failed: "Calibration failed"};
-const FAULT = {motor_unresponsive: "Motor reageert niet", motor_power_cycle: "Herstart de motor", board_setup: "Bordfout"};
+const FAULT = {tracking:"Volgfout · controleer de motor en herstart", motor_unresponsive: "Motor reageert niet", motor_power_cycle: "Herstart de motor", board_setup: "Bordfout"};
 function renderStatus() {
   const m = S.status, set = (id, text, cls = "") => { $(id).textContent = text; $(id).className = cls; };
   if (!m) {
-    for (const id of ["stMotor", "stHoming", "stFault", "stTorque", "stPos", "stUptime", "stReset", "stHeap", "stClients"]) set(id, "–");
+    for (const id of ["stMotor", "stHoming", "stFault", "stTorque", "stPos", "stMeasured", "stError", "stAmps", "stRecovery", "stUptime", "stReset", "stHeap", "stClients"]) set(id, "–");
     set("stSecure", S.session ? "securing…" : "–");
     return;
   }
@@ -598,6 +625,10 @@ function renderStatus() {
   set("stFault", m.fault ? (FAULT[m.fault] || m.fault) : "None", m.fault ? "warn" : "good");
   set("stTorque", `${Math.round(m.torque * 100)}%`);
   const lm = S.lastMotion;
+  set("stMeasured", lm?.measured != null ? ((lm.measured-S.info.minPosition).toFixed(1)+" mm") : "–");
+  set("stError", lm?.errorMm != null ? (lm.errorMm.toFixed(1)+" mm") : "–");
+  set("stAmps", lm?.currentA != null ? (lm.currentA.toFixed(2)+" A") : "–");
+  set("stRecovery", m.fault==="tracking" ? "Geblokkeerd" : lm?.recovering ? "Actief" : "Inactief");
   set("stPos", lm ? `${(lm.position - S.info.minPosition).toFixed(1)} mm` : "–");
   const duration = s => s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor(s / 60) % 60} min` : `${Math.floor(s / 60)} min ${s % 60} s`;
   set("stUptime", duration(m.uptime));
@@ -718,7 +749,7 @@ function drawMachine(position) {
   S.tip = railX(clamp((position - S.info.minPosition) / span()));
   $("rod").setAttribute("transform", `translate(${S.tip + 6} 0)`);
 }
-const canDrag = () => S.mode === "live" && S.control && S.device && S.status && !S.status.fault && !ota.busy;
+const canDrag = () => S.mode === "live" && !S.lastMotion?.recovering && S.control && S.device && S.status && !S.status.fault && !ota.busy;
 function point(ev) {
   return new DOMPoint(ev.clientX,ev.clientY).matrixTransform(machine.getScreenCTM().inverse());
 }
@@ -840,6 +871,7 @@ function frame() {
     } else state=simFailed?"Tik op Preview om opnieuw te laden":"Preview laden…";
     if(engine==="playing" || engine==="manual" || engine==="homing") state="OSSM actief";
   }
+  if(live && S.lastMotion?.recovering) state="Rustig herstellen";
   if(S.status?.fault) state=FAULT[S.status.fault] || "Motorfout";
   if($("state").textContent!==state) $("state").textContent=state;
   $("dot").style.background=S.status?.fault?"var(--red)":(live?S.connected:S.playing)?"var(--green)":"var(--quiet)";

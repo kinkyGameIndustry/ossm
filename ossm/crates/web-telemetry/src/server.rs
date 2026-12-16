@@ -862,6 +862,16 @@ async fn handle_message(
         _ if !session.controlling.get() => {
             reply(replies, r#"{"type":"error","message":"not in control"}"#);
         }
+        Command::Tracking(settings) => {
+            let stopped = motion.state().phase == MotionPhase::Disabled
+                && remote.status().engine == EnginePhase::Idle;
+            let response = if stopped && ossm::tracking::configure(settings) {
+                r#"{"type":"tracking","ok":true}"#
+            } else {
+                r#"{"type":"tracking","ok":false}"#
+            };
+            reply_surely(replies, response).await;
+        }
         Command::SetCode(code) => {
             // Storing the code pauses the motion core briefly
             let moving = matches!(motion.state().phase, MotionPhase::Moving | MotionPhase::Stopping);

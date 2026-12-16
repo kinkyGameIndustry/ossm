@@ -88,6 +88,15 @@ pub fn motion<const N: usize>(sample: &MotionSample, torque: f32, out: &mut heap
         sample.wall_us,
         sample.busy_us,
     );
+    if let Some(feedback) = sample.feedback {
+        out.pop();
+        let _ = write!(out, r#","measured":{:.2},"errorMm":{:.2},"recovering":{}"#,
+            feedback.position_mm, feedback.error_mm, feedback.recovering);
+        if let Some(amps) = feedback.current_a {
+            let _ = write!(out, r#","currentA":{:.3}"#, amps);
+        }
+        let _ = out.push('}');
+    }
 }
 
 /// Machine status: motor, calibration (homing), faults, connections.
@@ -123,6 +132,7 @@ pub fn status<const N: usize>(status: &Status, out: &mut heapless::String<N>) {
         None => "null",
         Some(Fault::MotorUnresponsive) => r#""motor_unresponsive""#,
         Some(Fault::MotorPowerCycle) => r#""motor_power_cycle""#,
+        Some(Fault::Tracking) => r#""tracking""#,
         Some(Fault::BoardSetup) => r#""board_setup""#,
     };
     let _ = write!(
@@ -199,6 +209,12 @@ pub fn state<const N: usize>(phase: EnginePhase, state: &PatternState, out: &mut
         r#","depth":{:.3},"stroke":{:.3},"speed":{:.3},"sensation":{:.3}}}"#,
         state.depth, state.stroke, state.speed, state.sensation,
     );
+    let cfg = ossm::tracking::settings();
+    out.pop();
+    let _ = write!(out,
+        r#","tracking":{{"output":{},"speed":{},"accel":{},"error":{},"stall":{}}}}}"#,
+        cfg.output_pct, cfg.speed_mm_s, cfg.acceleration_mm_s2, cfg.error_mm, cfg.stall_ms);
+
 }
 
 fn motion_phase(phase: MotionPhase) -> &'static str {

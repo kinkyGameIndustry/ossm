@@ -409,17 +409,24 @@ async fn follow_manual_target<const N: usize>(
                     set_phase(engine, RunnerState::Idle);
                     return RunnerState::Idle;
                 }
-                // Stop following; the last move comes to rest at its target
+                // Discard the drag target on pause or link loss. During recovery
+                // the controller disables the drive and requires homing again.
                 PatternEvent::Pause => {
-                    if let Some(position) = glide.rest() {
-                        send_manual_move(engine, motion, position, 0.0);
-                    }
-                    set_phase(engine, RunnerState::Ready);
-                    return RunnerState::Ready;
+                    let next = if motion.end_manual().await == StateResponse::Completed {
+                        RunnerState::Ready
+                    } else {
+                        RunnerState::Idle
+                    };
+                    set_phase(engine, next);
+                    return next;
                 }
                 _ => {}
             },
             Either3::Third(()) => {
+                if motion.state().phase == MotionPhase::Disabled {
+                    set_phase(engine, RunnerState::Idle);
+                    return RunnerState::Idle;
+                }
                 let now = embassy_time::Instant::now().as_micros() as f64 / 1e6;
                 // Within the set depth and stroke, as patterns are
                 let state = engine.state.try_get().unwrap_or(PatternState::DEFAULT);

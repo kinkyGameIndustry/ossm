@@ -369,7 +369,11 @@ the motor in that update. The motor follows it closely.
 | `velocity`     | mm/s  | Positive = extending. 0 when not moving                                           |
 | `acceleration` | mm/s² | 0 when not moving                                                                 |
 | `target`       | mm    | Where the current move is heading                                                 |
-| `torque`       | 0..1  | The motor's torque limit                                                          |
+| `torque`       | 0..1  | Last applied output limit, zero when disabled |
+| `measured` | mm | Optional absolute drive position at the start of the tick, in the same coordinates as `position` |
+| `errorMm` | mm | Previous position command minus the measured position |
+| `currentA` | A | Latest sampled drive supply current, when available |
+| `recovering` | boolean | The normal trajectory is suspended during catch-up |
 | `w`            | µs    | Real time the sample was taken. Steps larger than 10 ms show the loop running late |
 | `busy`         | µs    | How long the previous motion controller update took (board I/O and planning); above 10 000 the loop runs late |
 
@@ -408,7 +412,7 @@ changes (checked 10 times per second), and at least once per second.
 | `homingCount` | Successful homing runs since the start |
 | `homingMs`    | Duration of the last successful homing run (ms) |
 | `minPosition`, `maxPosition` | Only once homing measured the rail (both ends): the usable range in mm, 15 mm from each end. Replaces the range from `hello` |
-| `fault`       | `null`, or a fault that needs a restart: `motor_unresponsive`, `motor_power_cycle`, `board_setup`. After a fault at start-up (e.g. the motor's power is off) the machine still joins the WiFi, so the fault can be read here and firmware installed |
+| `fault`       | `null`, or a fault that needs a restart: `motor_unresponsive`, `motor_power_cycle`, `board_setup`, `tracking`. After a fault at start-up (e.g. the motor's power is off) the machine still joins the WiFi, so the fault can be read here and firmware installed |
 | `torque`      | The motor's torque limit, 0..1 |
 | `uptime`      | Seconds since the machine started |
 | `heapFree`, `heapMin` | Free memory in bytes, now and the lowest since the start (when the platform reports it) |
@@ -476,6 +480,7 @@ can finish moving to and hold. See [manual control](../README.md#move-the-rod-wi
 | `{"type":"pause"}`, `{"type":"resume"}`, `{"type":"stop"}` | |
 | `{"type":"move","position":0.42}` | Move to a position (fraction of the range, 0–1) and hold it: manual control. The position is kept within the set depth and stroke (`depth - stroke` to `depth`), the range patterns move in. Stops a pattern; homes first if needed. Uses the current speed (at least 2% of the max velocity). A new position replaces the target of the move in progress right away, so the machine follows a drag smoothly (at most 10 updates per second are passed on). `play` returns to a pattern, `pause` stops following. The state then shows `"engine":"manual"` |
 | `{"type":"set","speed":0.5,"depth":0.8,"stroke":0.4,"sensation":-0.2}` | Any of these: speed, depth, stroke 0..1, sensation -1..1 (same as in `state`) |
+| `{"type":"tracking","output":100,"speed":20,"accel":100,"error":6,"stall":500}` | Apply all five limits for the current boot. Requires control, idle engine and disabled motor. The reply contains `type: tracking` and `ok`. Read the current settings from `state.tracking`. |
 | `{"type":"update","size":1624608,"sha256":"<64 hex digits>"}` | Announce a firmware update image, see [Firmware Updates](#firmware-updates). Answer: `{"type":"update","ok":true,"token":"<32 hex digits>"}`, or `ok:false` with `reason` `motor_on`, `too_large`, `unavailable` or `unconfirmed` |
 | `{"type":"code","code":"271828"}` | Change the control code to these 6 digits (kept across restarts). Not while moving. Answer: `{"type":"code","ok":true}` or `ok:false` with `reason` |
 | `{"type":"set","acceleration":0.05}` | Acceleration limit of manual control (`move`) as a fraction of `maxAcceleration`, 0.01–1 (default 0.1). STOP still brakes with the full acceleration. Kept until the machine restarts |
@@ -508,6 +513,23 @@ ws.onmessage = (ev) => {
   }
 };
 ```
+
+## Position feedback and recovery
+
+On the RS485 build, **Instellingen → Kracht en herstel** adjusts the drive output ceiling
+(5–100%), recovery speed (5–40 mm/s), acceleration (50–300 mm/s²), following error
+(2–10 mm) and timeout without progress (250–1000 ms). The example above shows the
+defaults applied at every restart. The lower of the pattern limit and the ceiling
+applies during ordinary moves. Homing uses its own settings. The drive reports supply
+current and position. Force at the rod is not measured.
+
+The controller compares feedback with the previous command. During a slip it cancels
+pending plans, limits the drive and returns gradually to the last setpoint. It limits
+command lead to 1 mm during recovery. Stop or Pause during recovery disables the motor.
+An excessive deviation, lost feedback, renewed displacement or a stalled recovery
+triggers a latched tracking fault. Check the drive and clear the obstruction before
+restarting. Recovery also has a five-second timeout. A deviation at rest or while
+braking results in shutdown instead of automatic motion.
 
 ## Firmware Updates
 

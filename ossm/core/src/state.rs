@@ -65,6 +65,7 @@ pub struct MotionSample {
     /// How long the previous control loop update took (µs), board I/O and
     /// trajectory planning included. Above the update interval it runs late.
     pub busy_us: u32,
+    pub feedback: Option<crate::tracking::Feedback>,
 }
 
 /// Capacity of the sample channel: how far a subscriber may fall behind
