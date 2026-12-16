@@ -526,13 +526,23 @@ Leaving Torque brakes the current move. Switching during recovery disables the
 motor and returns to idle. The drive reports supply
 current and position. Force at the rod is not measured.
 
-The controller compares feedback with the previous command. During a slip it cancels
-pending plans, limits the drive and returns gradually to the last setpoint. It limits
-command lead to 1 mm during recovery. Stop or Pause during recovery disables the motor.
-An excessive deviation, renewed displacement or a stalled recovery triggers
-a latched tracking fault. A failed drive transaction reports motor_unresponsive. Check the drive and clear the obstruction before
-restarting. Recovery also has a five-second timeout. A deviation at rest or while
-braking results in shutdown instead of automatic motion.
+When the drive falls behind, the controller suspends the trajectory and follows
+the measured position with a command lead of at most 1 mm during recovery.
+Repeated displacement resets the command to the measured position without
+resetting the progress timer. Lowering Sensation reduces the output limit during
+recovery. Recovery never raises the limit to compensate for resistance.
+
+After the configured time without progress (default 500 ms), Torque shortens
+the current half-stroke. It starts the next half-stroke under the recovery
+limits and checks for up to 3 mm of travel in the opposite direction. If that
+path is blocked too, there is no room to turn or the recovery takes five seconds,
+the motor switches off. Check the mechanism before pressing Play again. No
+controller reboot is required for these stops. Stop, Pause and leaving Torque
+during recovery also disable the motor.
+
+Invalid or out-of-range feedback and position discrepancies over 30 mm still
+latch a tracking fault. Communication failures report motor_unresponsive.
+Check the drive and clear the obstruction before restarting after a fault.
 
 ## Firmware Updates
 

@@ -10,9 +10,8 @@ impl Pattern for Torque {
 
     async fn run(&mut self, ctx: &mut PatternCtx<'_, impl DelayNs>) -> Result<(), ossm::Cancelled> {
         loop {
-            let torque = ctx.scale_sensation(0.0, 1.0);
-            ctx.motion().position(1.0).torque(torque).send().await?;
-            ctx.motion().position(0.0).torque(torque).send().await?;
+            ctx.motion().position(1.0).torque_from_sensation().send().await?;
+            ctx.motion().position(0.0).torque_from_sensation().send().await?;
         }
     }
 }

@@ -19,6 +19,7 @@ struct Drive {
     reads: Cell<usize>,
     command: Cell<f64>,
     jammed: Cell<bool>,
+    obstruction: Cell<Option<f64>>,
     torque: Cell<f64>,
     recovery: Cell<Option<(f64, f64)>>,
 }
@@ -34,6 +35,7 @@ impl Board for &Drive {
         Ok(())
     }
     async fn home(&mut self) -> Result<(), ()> {
+        self.recovery.set(None);
         self.actual.set(0.0);
         Ok(())
     }
@@ -43,7 +45,8 @@ impl Board for &Drive {
     async fn set_position(&mut self, mm: f64) -> Result<(), ()> {
         self.command.set(mm);
         if !self.jammed.get() {
-            self.actual.set(mm);
+            self.actual
+                .set(mm.min(self.obstruction.get().unwrap_or(f64::INFINITY)));
         }
         Ok(())
     }
@@ -65,7 +68,7 @@ impl Board for &Drive {
 }
 
 #[test]
-fn slip_recovery_stop_and_blocked_restart() {
+fn torque_yields_reverses_and_respects_stop() {
     let (rx, observer, tx) = Box::leak(Box::new(MotionChannels::new())).split();
     let drive = Drive::default();
     let mut controller = rx.into_controller(
@@ -141,6 +144,41 @@ fn slip_recovery_stop_and_blocked_restart() {
             patterns.send(PatternEvent::Stop);
             wait_for(EnginePhase::Idle).await;
         }
+        // The real Torque pattern must keep cycling when only one direction
+        // is obstructed. The output follows a lower Sensation even mid-recovery.
+        patterns.update(PatternUpdate::Speed(0.2)).unwrap();
+        drive.obstruction.set(Some(60.0));
+        patterns.send(PatternEvent::Play(torque));
+        wait_for(EnginePhase::Playing(torque)).await;
+        for cycle in 0..2 {
+            while drive.recovery.get().is_none() {
+                Timer::after_millis(10).await;
+            }
+            assert_eq!(drive.actual.get(), 60.0);
+            if cycle == 0 {
+                patterns.update(PatternUpdate::Sensation(-0.5)).unwrap();
+            }
+            Timer::after_millis(150).await;
+            assert_eq!(drive.torque.get(), 0.25);
+            while drive.actual.get() > 5.0 {
+                assert!(drive.command.get() <= 61.0);
+                assert_eq!(drive.torque.get(), 0.25);
+                assert_eq!(patterns.phase(), EnginePhase::Playing(torque));
+                assert_eq!(ossm::fault::raised(), None);
+                Timer::after_millis(10).await;
+            }
+        }
+        // A completely stuck motor gets a single limited return attempt.
+        drive.obstruction.set(None);
+        while drive.actual.get() < 45.0 {
+            Timer::after_millis(10).await;
+        }
+        drive.jammed.set(true);
+        wait_for(EnginePhase::Idle).await;
+        assert_eq!(observer.state().phase, MotionPhase::Disabled);
+        assert!(!drive.enabled.get());
+        assert_eq!(ossm::fault::raised(), None);
+        drive.jammed.set(false);
         let start = || async {
             assert_eq!(tx.enable().await, StateResponse::Completed);
             assert_eq!(tx.home().await, StateResponse::Completed);
@@ -183,11 +221,16 @@ fn slip_recovery_stop_and_blocked_restart() {
         assert_eq!(tx.disable().await, StateResponse::Completed);
         assert!(!drive.enabled.get());
         start().await;
+        assert_eq!(tx.pause().await, StateResponse::Fault);
+        assert!(!drive.enabled.get());
+        assert_eq!(ossm::fault::raised(), None);
+        start().await;
         assert_eq!(tx.end_torque().await, StateResponse::Fault);
         assert!(!drive.enabled.get());
         start().await;
-        drive.jammed.set(true);
-        Timer::after_millis(550).await;
+        // Invalid feedback must still latch, unlike ordinary resistance.
+        drive.actual.set(500.0);
+        Timer::after_millis(10).await;
         assert!(!drive.enabled.get());
         assert_eq!(observer.state().phase, MotionPhase::Disabled);
         assert_eq!(ossm::fault::raised(), Some(ossm::fault::Fault::Tracking));

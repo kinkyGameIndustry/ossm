@@ -140,7 +140,7 @@ two firmware slots, which only a USB flash can write. After that,
 | 11 | Stop'n'Go | Stops after a series of strokes. Sensation: the delay |
 | 12 | Stutter | Stutters in and out. Sensation: number of steps and jerk |
 | 13 | Teasing Pounding | Alternating strokes. Sensation: speed ratio of in and out |
-| 14 | Torque | Like Simple Stroke. Sensation: the torque applied |
+| 14 | Torque | Sensation sets the output limit. On RS485 a blocked stroke reverses early. |
 
 Try them without a machine in the [web simulator](https://web-tools.ossm.rs/simulator) or in the
 viewer's *Preview* tab.

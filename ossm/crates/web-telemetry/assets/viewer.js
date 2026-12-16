@@ -871,7 +871,7 @@ function frame() {
     } else state=simFailed?"Tik op Preview om opnieuw te laden":"Preview laden…";
     if(engine==="playing" || engine==="manual" || engine==="homing") state="OSSM actief";
   }
-  if(live && S.lastMotion?.recovering) state="Rustig herstellen";
+  if(live && S.lastMotion?.recovering) state="Torque · Begrensd volgen";
   if(S.status?.fault) state=FAULT[S.status.fault] || "Motorfout";
   if($("state").textContent!==state) $("state").textContent=state;
   $("dot").style.background=S.status?.fault?"var(--red)":(live?S.connected:S.playing)?"var(--green)":"var(--quiet)";

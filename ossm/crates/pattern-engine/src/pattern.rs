@@ -80,7 +80,7 @@ impl<'m, D: DelayNs> PatternCtx<'m, D> {
             position: NoPosition,
             speed_factor: 1.0,
             jerk_factor: 0.5,
-            torque: None,
+            torque: TorqueLimit::Fixed(None),
         }
     }
 
@@ -104,6 +104,12 @@ pub struct NoPosition;
 
 pub struct HasPosition(f64);
 
+#[derive(Clone, Copy)]
+enum TorqueLimit {
+    Fixed(Option<f64>),
+    Sensation,
+}
+
 /// Builder for a single motion command.
 ///
 /// Created via [`PatternCtx::motion()`]. Call `.position()` before `.send()` -
@@ -113,7 +119,7 @@ pub struct MotionBuilder<'a, 'm, D: DelayNs, P> {
     position: P,
     speed_factor: f64,
     jerk_factor: f64,
-    torque: Option<f64>,
+    torque: TorqueLimit,
 }
 
 impl<'a, 'm, D: DelayNs, P> MotionBuilder<'a, 'm, D, P> {
@@ -132,11 +138,15 @@ impl<'a, 'm, D: DelayNs, P> MotionBuilder<'a, 'm, D, P> {
         self
     }
 
-    /// Set the torque limit as a factor between 0.0 and 1.0.
-    ///
-    /// `None` (the default) uses the motor's default torque.
+    /// Set a fixed output fraction for the move.
     pub fn torque(mut self, factor: f64) -> Self {
-        self.torque = Some(factor);
+        self.torque = TorqueLimit::Fixed(Some(factor));
+        self
+    }
+
+    /// Recompute Torque output on live updates as well as each new stroke.
+    pub fn torque_from_sensation(mut self) -> Self {
+        self.torque = TorqueLimit::Sensation;
         self
     }
 }
@@ -185,10 +195,16 @@ impl<'a, 'm, D: DelayNs> MotionBuilder<'a, 'm, D, HasPosition> {
         let fraction = self.position.0.clamp(0.0, 1.0);
         let speed_factor = self.speed_factor;
         let jerk_factor = self.jerk_factor;
-        let torque = self.torque;
+        let command = |state: &PatternState| {
+            let torque = match self.torque {
+                TorqueLimit::Fixed(value) => value,
+                TorqueLimit::Sensation => Some(scale(state.sensation, MIN_SENSATION, MAX_SENSATION, 0.0, 1.0)),
+            };
+            compute_command(state, fraction, speed_factor, jerk_factor, torque)
+        };
 
         let state = self.ctx.state();
-        let cmd = compute_command(&state, fraction, speed_factor, jerk_factor, torque);
+        let cmd = command(&state);
         self.ctx.motion.begin_motion(cmd);
 
         let mut move_done = core::pin::pin!(self.ctx.motion.await_motion());
@@ -214,7 +230,7 @@ impl<'a, 'm, D: DelayNs> MotionBuilder<'a, 'm, D, HasPosition> {
                 Either3::Second(new_state) => {
                     let now = Instant::now();
                     if last_update.is_none_or(|last| now >= last + INPUT_UPDATE_THROTTLE) {
-                        let cmd = compute_command(&new_state, fraction, speed_factor, jerk_factor, torque);
+                        let cmd = command(&new_state);
                         self.ctx.motion.update_motion(cmd);
                         last_update = Some(now);
                         pending = None;
@@ -224,7 +240,7 @@ impl<'a, 'm, D: DelayNs> MotionBuilder<'a, 'm, D, HasPosition> {
                 }
                 Either3::Third(()) => {
                     if let Some(state) = pending.take() {
-                        let cmd = compute_command(&state, fraction, speed_factor, jerk_factor, torque);
+                        let cmd = command(&state);
                         self.ctx.motion.update_motion(cmd);
                         last_update = Some(Instant::now());
                     }

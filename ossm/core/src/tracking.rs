@@ -73,7 +73,9 @@ pub(crate) struct Recovery {
 pub(crate) enum Step {
     Follow,
     Settled,
-    Blocked,
+    Turn,
+    Timeout,
+    Invalid,
 }
 
 impl Recovery {
@@ -104,11 +106,24 @@ impl Recovery {
             self.best_remaining = error.abs();
             self.progress_us = now;
         }
-        if now - self.progress_us >= u64::from(stall_ms) * 1000
-            || now - self.start_us >= 5_000_000
-            || (self.command - actual).abs() > 2.0
-        {
-            return Step::Blocked;
+        let lag = (self.command - actual).abs();
+        if !actual.is_finite() || lag > 30.0 {
+            return Step::Invalid;
+        }
+        if now - self.start_us >= 5_000_000 {
+            return Step::Timeout;
+        }
+        if now - self.progress_us >= u64::from(stall_ms) * 1000 {
+            return Step::Turn;
+        }
+        // Yield to repeated displacement. Rebase the next command without
+        // resetting either watchdog or accumulating a demand against the load.
+        if lag > 1.0 {
+            self.command = actual;
+            self.speed = 0.0;
+            self.acceleration_now = 0.0;
+            self.settled = 0;
+            return Step::Follow;
         }
         if error.abs() <= 0.25 && (self.goal - self.command).abs() <= 0.1 {
             self.settled += 1;
@@ -134,7 +149,11 @@ impl Recovery {
         } else {
             self.speed = 0.0;
         }
-        self.acceleration_now = if dt > 0.0 { (self.speed - old_speed) / dt } else { 0.0 };
+        self.acceleration_now = if dt > 0.0 {
+            (self.speed - old_speed) / dt
+        } else {
+            0.0
+        };
         Step::Follow
     }
 }
@@ -152,7 +171,7 @@ mod tests {
                 let previous = r.command;
                 let speed = r.speed.abs();
                 let step = r.advance(previous, i * 10_000, 500);
-                assert_ne!(step, Step::Blocked);
+                assert!(matches!(step, Step::Follow | Step::Settled));
                 assert!(r.speed.abs() <= speed + 1.00001);
                 assert!(((r.command - previous) * sign) >= -1e-8);
                 assert!((r.command - previous).abs() <= 0.20001);
@@ -173,7 +192,7 @@ mod tests {
             assert_eq!(r.advance(44.2, i * 10_000, 500), Step::Follow);
             assert!(r.command - 44.2 <= 1.0);
         }
-        assert_eq!(r.advance(44.2, 500_000, 500), Step::Blocked);
+        assert_eq!(r.advance(44.2, 500_000, 500), Step::Turn);
     }
 
     #[test]
@@ -181,6 +200,15 @@ mod tests {
         let mut r = Recovery::new(66.3, 44.2, 20.0, 100.0, 0);
         assert_eq!(r.advance(44.2, 110_000, 500), Step::Follow);
         assert!(r.command < 44.211);
-        assert_eq!(r.advance(40.0, 120_000, 500), Step::Blocked);
+        assert_eq!(r.advance(40.0, 120_000, 500), Step::Follow);
+        assert_eq!((r.command, r.speed), (40.0, 0.0));
+        assert_eq!(r.advance(38.0, 500_000, 500), Step::Turn);
+    }
+
+    #[test]
+    fn yielding_cannot_hide_a_timeout_or_invalid_encoder_jump() {
+        let mut r = Recovery::new(66.3, 44.2, 20.0, 100.0, 0);
+        assert_eq!(r.advance(44.2, 5_000_000, 500), Step::Timeout);
+        assert_eq!(r.advance(90.0, 5_010_000, 500), Step::Invalid);
     }
 }

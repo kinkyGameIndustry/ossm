@@ -252,7 +252,8 @@ progress{width:100%;accent-color:var(--purple)}
   <label class="entry">Herstelsnelheid (5–40 mm/s)<input name="speed" type="number" inputmode="numeric" min="5" max="40" required></label>
   <label class="entry">Herstelversnelling (50–300 mm/s²)<input name="accel" type="number" inputmode="numeric" min="50" max="300" required></label>
   <label class="entry">Ingrijpen bij afwijking (2–10 mm)<input name="error" type="number" inputmode="numeric" min="2" max="10" required></label>
-  <label class="entry">Stop bij blokkering (250–1000 ms)<input name="stall" type="number" inputmode="numeric" min="250" max="1000" required></label>
+  <label class="entry">Omkeren na stilstand (250–1000 ms)<input name="stall" type="number" inputmode="numeric" min="250" max="1000" required></label>
+  <p>Bij weerstand keert Torque eerder om. Zit ook de terugweg vast, dan stopt de motor. Controleer de beweging voordat je opnieuw start.</p>
   <p id="trackingMessage" role="status"></p>
   <button id="applyTracking" class="primary" type="submit">Toepassen</button>
  </form>
