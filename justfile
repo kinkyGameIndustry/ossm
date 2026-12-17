@@ -38,6 +38,17 @@ build-wasm-recorder:
 
 build-wasm: build-wasm-simulator build-wasm-recorder
 
+# Refresh the trajectory recorder embedded in the WebSocket telemetry viewer,
+# without local folders in the WebAssembly
+build-web-telemetry:
+    RUSTC_WRAPPER="$PWD/scripts/rustc-strip-paths.sh" just build-wasm-recorder
+    scripts/check-no-local-paths.sh bindings/trajectory-recorder/pkg/trajectory_recorder_bg.wasm
+    cp bindings/trajectory-recorder/pkg/trajectory_recorder.js bindings/trajectory-recorder/pkg/trajectory_recorder_bg.wasm ossm/crates/web-telemetry/assets/
+
+# Serve the telemetry viewer with simulated machine data (no hardware needed)
+telemetry-mock port="8080":
+    python3 scripts/telemetry-mock.py --port {{ port }}
+
 # Dev server (watches Rust sources and hot-reloads WASM)
 [working-directory: 'apps/web-tools']
 web-tools: build-wasm

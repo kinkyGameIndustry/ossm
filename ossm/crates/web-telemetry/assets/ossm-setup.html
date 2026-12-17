@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>Pair OSSM</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:510px;padding:clamp(18px,5vw,36px);background:#121219;color:#f7f6fc;font:16px/1.5 system-ui,sans-serif;color-scheme:dark}
+h1{font-size:26px;margin:12px 0}h2{font-size:18px;margin:0}b,summary{color:#b99aff}
+section{padding:18px;border:1px solid #383646;background:#1d1d28;border-radius:20px;margin-top:16px}
+p{color:#c4c0d3;margin:10px 0 16px}button,input{width:100%;font:inherit;border:0;border-radius:12px;padding:13px;margin:6px 0}
+input{background:#121219;color:inherit}button{background:#b99aff;color:#21133d;font-weight:650;cursor:pointer}
+button:disabled{opacity:.5}#usb{background:#383646;color:inherit}summary{cursor:pointer;padding:10px 0}
+output{font-size:28px;letter-spacing:.15em;font-weight:700}#status{color:#b99aff}label{display:block;font-size:14px}
+</style>
+</head>
+<body>
+<main>
+<b>OSSM</b>
+<h1>Pair your OSSM</h1>
+<p>Keep the motor stopped. Choose how to fetch the key and the current PIN. They stay on this device until you open Live.</p>
+<section id="choose">
+<h2>Connect to your OSSM</h2>
+<p>Choose Bluetooth during Wi-Fi setup. After flashing, use the USB cable and close the flasher or serial console first.</p>
+<button id="ble">Pair via Bluetooth</button>
+<button id="usb">Read via USB</button>
+</section>
+<p id="status" role="status"></p>
+<section id="result" hidden>
+<h2>Your OSSM is paired</h2>
+<p>The long key is passed on automatically. In Live you can choose your own PIN. Keep these details private.</p>
+<details><summary>Show current PIN</summary><output id="pin"></output></details>
+<details id="wifi" hidden>
+<summary>Set up Wi-Fi via Bluetooth</summary>
+<form id="network">
+<label>Wi-Fi network<input id="ssid" required autocapitalize="off" spellcheck="false" autocomplete="off"></label>
+<label>Wi-Fi password<input id="password" type="password" autocomplete="off"></label>
+<button>Save Wi-Fi on the OSSM</button>
+</form>
+</details>
+<p id="hint">Wi-Fi set up? Connect this device to the same network and open Live.</p>
+<button id="go">Open OSSM Live</button>
+</section>
+</main>
+<script type="module">
+const $ = id => document.getElementById(id);
+const status = message => $("status").textContent = message;
+const uuid = id => "522b443a-4f53-534d-" + id + "-420badbabe69";
+let device, service, key, code;
+$("ble").disabled = !navigator.bluetooth;
+$("usb").disabled = !navigator.serial;
+if (!navigator.bluetooth && !navigator.serial) status("Open this file locally in Chrome or Edge on a computer with USB or Bluetooth.");
+
+function paired(k, c) {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(k) || !/^[0-9]{6}$/.test(c)) throw Error();
+  key = k;
+  code = c;
+  $("pin").textContent = c;
+  $("choose").hidden = true;
+  $("result").hidden = false;
+  status("");
+}
+async function bluetooth() {
+  device = await navigator.bluetooth.requestDevice({
+    filters: [{services: [uuid("0001")]}, {namePrefix: "OSSM"}], optionalServices: [uuid("0001")]
+  });
+  status("Confirm the Bluetooth pairing if asked.");
+  const server = await device.gatt.connect();
+  service = await server.getPrimaryService(uuid("0001"));
+  async function read(id) {
+    const field = await service.getCharacteristic(uuid(id));
+    return new TextDecoder().decode(await field.readValue());
+  }
+  paired(await read("4030"), await read("4020"));
+  $("wifi").hidden = false;
+  device.addEventListener("gattserverdisconnected", () => { $("wifi").hidden = true; });
+}
+
+$("network").onsubmit = async event => {
+  event.preventDefault();
+  const encode = value => new TextEncoder().encode(value);
+  const name = encode($("ssid").value), password = encode($("password").value);
+  if (!name.length || name.length > 32 || password.length > 64)
+    return status("Use at most 32 bytes for the network name and 64 for the password.");
+  const save = event.submitter;
+  save.disabled = true;
+  try {
+    const field = await service.getCharacteristic(uuid("4000"));
+    await field.writeValueWithResponse(new Uint8Array([1, 1, name.length, ...name, password.length, ...password]));
+    $("password").value = "";
+    $("wifi").open = false;
+    status("Wi-Fi details sent. Wait until the OSSM has connected and restarted.");
+  } catch {
+    status("Wi-Fi setup failed. Check the Bluetooth connection and that the OSSM is in setup mode.");
+  } finally { save.disabled = false; }
+};
+
+async function usb() {
+  const port = await navigator.serial.requestPort();
+  await port.open({baudRate: 115200});
+  try {
+    const reader = port.readable.getReader();
+    const timeout = setTimeout(() => reader.cancel().catch(() => {}), 45000);
+    try {
+      status("Now briefly press RESET on the stopped OSSM. Waiting for the boot message…");
+      const decoder = new TextDecoder();
+      let log = "";
+      while (true) {
+        const {value, done} = await reader.read();
+        if (done) throw Error();
+        log = (log + decoder.decode(value, {stream:true})).slice(-8192);
+        const clean = log.replace(/\x1b\[[0-9;]*m/g, "");
+        const k = clean.match(/WebSocket access key:\s*([\w-]{43})/);
+        const c = clean.match(/Control code:\s*(\d{6})/);
+        if (k && c) {
+          paired(k[1], c[1]);
+          $("hint").textContent = "Set up Wi-Fi with Improv if needed. Open Live once you are on the same network.";
+          return;
+        }
+      }
+    } finally { clearTimeout(timeout); reader.releaseLock(); }
+  } finally { await port.close().catch(() => {}); }
+}
+
+for (const [id, connect] of [["usb",usb], ["ble",bluetooth]]) {
+  $(id).onclick = async () => {
+    $("usb").disabled = $("ble").disabled = true;
+    try { await connect(); }
+    catch {
+      device?.gatt.disconnect();
+      status(id === "usb" ? "No boot message read. Close the serial console and try again." :
+        "Pairing failed. Check that Bluetooth is on at the OSSM and confirm the pairing request.");
+    } finally {
+      $("usb").disabled = !navigator.serial;
+      $("ble").disabled = !navigator.bluetooth;
+    }
+  };
+}
+$("go").onclick = () => {
+  if (!key || !code) return;
+  device?.gatt.disconnect();
+  location.replace("http://ossm.local/#" + new URLSearchParams({key, code, setup:"1"}));
+};
+window.addEventListener("pagehide", () => {
+  device?.gatt.disconnect();
+  $("password").value = $("pin").textContent = "";
+  key = code = null;
+  $("result").hidden = true;
+  $("choose").hidden = false;
+});
+</script>
+</body>
+</html>

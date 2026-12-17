@@ -1,0 +1,421 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<title>Controle</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0f0c17; --card: #1a1526; --text: #f4f1fb; --muted: #a59cc0; --line: #2d2640;
+    --accent: #ff4fa3; --accent-2: #8b5cf6; --ok: #34d399; --warn: #fbbf24; --bad: #f87171;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 560px; margin: 0 auto; padding: 16px 16px calc(24px + env(safe-area-inset-bottom)); display: grid; gap: 14px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 16px; }
+  h1 { font-size: 20px; margin: 0; }
+  .muted { color: var(--muted); }
+  #status { display: flex; align-items: center; gap: 10px; }
+  #dot { width: 12px; height: 12px; border-radius: 50%; background: var(--muted); flex: none; }
+  #timer { font: 700 56px/1 system-ui, sans-serif; font-variant-numeric: tabular-nums; text-align: center; margin: 6px 0 2px; }
+  .bar { height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; }
+  .bar > div { height: 100%; width: 0; background: linear-gradient(90deg, var(--accent-2), var(--accent)); transition: width .5s linear; }
+  #stage { height: 64px; border-radius: 16px; background: var(--line); position: relative; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; }
+  #stage[data-mode=manual] { cursor: grab; outline: 2px solid var(--accent); outline-offset: 2px; }
+  #stage[data-mode=manual][aria-disabled=true] { cursor: default; outline-color: var(--line); }
+  #stage[data-dragging=true] { cursor: grabbing; }
+  #band { position: absolute; top: 0; bottom: 0; background: rgba(255, 79, 163, .12); border-left: 2px dashed rgba(255, 79, 163, .55); border-right: 2px dashed rgba(255, 79, 163, .55); pointer-events: none; }
+  #rod { position: absolute; left: 0; top: 22px; height: 20px; border-radius: 10px; background: linear-gradient(90deg, var(--accent-2), var(--accent)); width: 10%; box-shadow: 0 0 16px var(--accent); transition: width 180ms linear; will-change: width; pointer-events: none; }
+  #target { position: absolute; top: 8px; bottom: 8px; width: 4px; margin-left: -2px; border-radius: 2px; background: var(--text); box-shadow: 0 0 10px var(--text); pointer-events: none; }
+  #scale { display: flex; justify-content: space-between; margin-top: 6px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  #stage-hint { font-size: 14px; margin-top: 10px; }
+  #stage-hint.manual { color: var(--text); }
+  #patterns button.mode-manual { grid-column: 1 / -1; display: flex; align-items: center; justify-content: center; gap: 8px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 10px; }
+  #patterns { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
+  #patterns button { font: 600 15px/1.3 system-ui; overflow-wrap: anywhere; padding: 14px 10px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg); color: var(--text); cursor: pointer; }
+  #patterns button.on { border-color: var(--accent); background: rgba(255, 79, 163, .15); }
+  #patterns button:disabled { opacity: .45; cursor: default; }
+  .pattern-option { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; }
+  #patterns .pattern-info { padding: 4px 8px; color: var(--muted); font-weight: normal; }
+  .pattern-tip { position: fixed; inset: auto; margin: 0; width: min(280px, 100vw - 24px); padding: 14px; border: 1px solid var(--line); background: var(--card); border-radius: 14px; box-shadow: 0 10px 36px #10162c42; font-size: 14px; color: var(--text); pointer-events: none; display: none; }
+  .pattern-tip:popover-open { display: grid; gap: 7px; }
+  .pattern-tip small { color: var(--muted); font-size: 12px; }
+  .pattern-tip svg { width: 100%; color: var(--accent); background: repeating-linear-gradient(90deg, var(--line) 0 1px, transparent 1px 20%), var(--bg); border-radius: 7px; }
+  .pattern-info[aria-expanded=true] { border-color: var(--accent); color: var(--accent); }
+  #speeds { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-top: 8px; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .slider { display: grid; grid-template-columns: 6em 1fr 3.5em; gap: 10px; align-items: center; margin: 12px 0; }
+  .slider output { text-align: right; font-variant-numeric: tabular-nums; }
+  input[type=range] { width: 100%; accent-color: var(--accent); height: 32px; }
+  .hidden { display: none !important; }
+  #message { font-size: 15px; }
+  .end { text-align: center; padding: 28px 16px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="card">
+    <div id="status"><span id="dot"></span><h1 id="title">Verbinden…</h1></div>
+    <div id="message" class="muted" style="margin-top:6px"></div>
+    <div id="timer" class="hidden">0:00</div>
+    <div id="timer-bar" class="bar hidden"><div></div></div>
+  </div>
+
+  <div id="live" class="card hidden">
+    <h2>De machine</h2>
+    <div id="stage" aria-label="Machine: live positie" aria-disabled="true">
+      <div id="band" class="hidden"></div>
+      <div id="rod"></div>
+      <div id="target" class="hidden"></div>
+    </div>
+    <div id="scale"><span>uit</span><span id="band-label"></span><span>in</span></div>
+    <div id="speeds"><span id="set-speed" title="Percentage van de maximale machinesnelheid">Ingesteld —</span><span id="live-speed">Beweging —</span></div>
+    <div id="stage-hint" class="muted">De stream kan enkele seconden achterlopen op deze weergave.</div>
+  </div>
+
+  <div id="controls" class="card hidden">
+    <h2>Kies wat de machine doet</h2>
+    <p class="muted" style="font-size:14px">Tik op ? om vijf seconden te bekijken zonder het patroon te starten.</p>
+    <div id="patterns"></div>
+    <p id="speed-note" class="muted" style="font-size:13px">Snelheid is een percentage van de toegestane maximale snelheid.</p>
+    <div id="sliders" style="margin-top:8px">
+      <div class="slider"><label for="speed">Snelheid</label><input id="speed" type="range" min="0" max="100"><output for="speed"></output></div>
+      <div class="slider" id="depth-control"><label for="depth">Diepte</label><input id="depth" type="range" min="0" max="100"><output for="depth"></output></div>
+      <div class="slider" id="stroke-control"><label for="stroke">Slag</label><input id="stroke" type="range" min="0" max="100"><output for="stroke"></output></div>
+    </div>
+  </div>
+</main>
+<script nonce="__NONCE__">
+  /*__PATTERN_HELP__*/
+  const $ = (id) => document.getElementById(id);
+  const token = location.pathname.split('/')[2];
+  const base = `/c/${token}`;
+  const storageKey = `ossm-control-${token}`;
+  const store = {
+    get() { try { return localStorage.getItem(storageKey); } catch { return null; } },
+    set(v) { try { localStorage.setItem(storageKey, v); } catch { /* private mode: the page still works until it is closed */ } },
+  };
+  let secret = store.get();
+  let view = null;
+  let events = null;
+  let ended = false;
+
+  const TEXT = {
+    waiting: ['Je staat in de rij', 'var(--warn)'],
+    active: ['Jij hebt de controle', 'var(--ok)'],
+    paused: ['Even gepauzeerd', 'var(--warn)'],
+    done: ['Je tijd is om', 'var(--muted)'],
+    revoked: ['De controle is beëindigd', 'var(--muted)'],
+    expired: ['Deze link is verlopen', 'var(--muted)'],
+    missed: ['Je was er niet op je beurt', 'var(--muted)'],
+  };
+
+  function fail(title, message) {
+    ended = true;
+    events?.close();
+    $('title').textContent = title;
+    $('message').textContent = message ?? '';
+    $('dot').style.background = 'var(--bad)';
+    stopDrag();
+    for (const id of ['timer', 'timer-bar', 'live', 'controls']) $(id).classList.add('hidden');
+  }
+
+  async function post(route, body, keepalive = false) {
+    const r = await fetch(`${base}/${route}`, { method: 'POST', signal: route === 'poll' ? AbortSignal.timeout(2500) : undefined, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...body, secret }), keepalive });
+    const result = await r.json().catch(() => ({}));
+    if (!r.ok) throw Object.assign(new Error(result.error ?? `Fout ${r.status}`), { status: r.status });
+    return result;
+  }
+
+  async function claim() {
+    try {
+      const result = await post('claim', {});
+      secret = result.secret;
+      store.set(secret);
+      connect();
+    } catch (error) {
+      if ([404, 409, 410].includes(error.status)) fail('Geen toegang', error.message);
+      else setTimeout(claim, 3000);
+    }
+  }
+
+  let lastSample = null;
+  let lastMotionAt = 0;
+  function showMotion({ position, velocity, sample }) {
+    if (sample && sample === lastSample) return;
+    lastSample = sample;
+    const now = performance.now();
+    const interval = lastMotionAt ? Math.min(300, Math.max(50, now - lastMotionAt)) : 0;
+    lastMotionAt = now;
+    $('rod').style.transitionDuration = `${interval}ms`;
+    $('rod').style.width = `${Math.max(6, Math.min(100, position * 100))}%`;
+    if (Number.isFinite(velocity)) $('live-speed').textContent = `Beweging ${velocity} mm/s`;
+  }
+
+  function reconnect() {
+    if (ended) return;
+    stopDrag();
+    view = null;
+    $('live-speed').textContent = 'Beweging —';
+    lastMotionAt = 0;
+    lastSample = null;
+    $('title').textContent = 'Verbinding herstellen…';
+    setTimeout(connect, 2000);
+  }
+
+  async function poll() {
+    try {
+      const result = await post('poll', { patterns: JSON.stringify(view?.patterns) });
+      render(result.view);
+      if (result.motion) showMotion(result.motion);
+      else $('live-speed').textContent = 'Beweging —';
+      if (!ended) setTimeout(poll, view.state === 'active' ? 160 : 450);
+    } catch (error) {
+      if (error.status === 403) return fail('Geen toegang', 'Deze sessie is verlopen.');
+      reconnect();
+    }
+  }
+
+  function connect() {
+    if (ended) return;
+    if (location.hostname.endsWith('.trycloudflare.com')) return poll();
+    events = new EventSource(`${base}/events?secret=${encodeURIComponent(secret)}`);
+    events.addEventListener('view', (e) => render(JSON.parse(e.data)));
+    events.addEventListener('motion', (e) => showMotion(JSON.parse(e.data)));
+    events.onerror = () => { events.close(); reconnect(); };
+  }
+
+  const clock = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  const percent = (n) => `${Math.round(n * 100)}%`;
+
+  function patternOption(name, detail, index) {
+    const option = document.createElement('div');
+    option.className = 'pattern-option';
+    const button = document.createElement('button');
+    const info = document.createElement('button');
+    const tip = document.createElement('span');
+    tip.id = `pattern-preview-${index}`;
+    tip.className = 'pattern-tip';
+    tip.setAttribute('role', 'tooltip');
+    button.textContent = name;
+    button.dataset.pattern = name;
+    button.setAttribute('aria-describedby', tip.id);
+    button.onclick = () => { stopDrag(); send({ pattern: name }); };
+    info.className = 'pattern-info';
+    info.textContent = '?';
+    info.setAttribute('aria-label', `Voorbeeld van ${name}`);
+    info.setAttribute('aria-describedby', tip.id);
+    info.setAttribute('aria-expanded', 'false');
+    if (detail?.plot) {
+      const ns = 'http://www.w3.org/2000/svg';
+      const graph = document.createElementNS(ns, 'svg');
+      graph.setAttribute('viewBox', '0 0 120 36');
+      graph.setAttribute('aria-label', 'Gesimuleerde beweging');
+      graph.setAttribute('role', 'img');
+      const line = document.createElementNS(ns, 'polyline');
+      line.setAttribute('points', detail.plot);
+      line.setAttribute('fill', 'none');
+      line.setAttribute('stroke', 'currentColor');
+      line.setAttribute('stroke-width', '1.5');
+      graph.append(line);
+      tip.append(graph);
+    }
+    tip.append(detail?.description || 'Voor dit patroon is nog geen voorbeeld beschikbaar.');
+    option.append(button, info, tip);
+    return option;
+  }
+
+  function manualButton() {
+    const button = document.createElement('button');
+    button.className = 'mode-manual';
+    button.dataset.mode = 'manual';
+    button.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="6" y="3" width="12" height="18" rx="6"/><path d="M12 7v4"/></svg>Muisbediening';
+    button.title = 'Bedien de machine zelf door in de machinebalk te slepen';
+    button.onclick = () => { stopDrag(); send({ mode: 'manual' }); };
+    return button;
+  }
+
+  function render(v) {
+    view = v;
+    const [title, color] = TEXT[v.state] ?? ['…', 'var(--muted)'];
+    $('title').textContent = title;
+    $('dot').style.background = color;
+    const over = ['done', 'revoked', 'expired', 'missed'].includes(v.state);
+    $('message').textContent = over ? 'Bedankt! Je kunt deze pagina sluiten.'
+      : v.state === 'waiting' ? `${v.ahead ? `${v.ahead} voor je.` : 'Je bent als volgende aan de beurt.'} Laat deze pagina open. Je hebt nog ${clock(v.remaining)}.`
+      : v.state === 'paused' ? 'De performer heeft gepauzeerd. Je tijd staat stil.'
+      : v.waitLeft !== null ? `Je bent aan de beurt. Nog ${v.waitLeft}s om te beginnen.`
+      : v.manual?.selected ? 'Muisbediening: sleep in de machinebalk. Alles blijft binnen de grenzen van de performer.'
+      : `Kies een patroon en snelheid${v.allow === 'patterns-sliders' ? ', en stel eventueel diepte en slag in' : ''}${v.manual ? ', of kies Muisbediening' : ''}. Alles blijft binnen de grenzen van de performer.`;
+    $('timer').classList.toggle('hidden', over);
+    $('timer-bar').classList.toggle('hidden', over);
+    $('timer').textContent = clock(v.remaining);
+    $('timer-bar').firstElementChild.style.width = `${100 * (1 - v.remaining / Math.max(1, v.seconds))}%`;
+    $('live').classList.toggle('hidden', over);
+    $('controls').classList.toggle('hidden', over);
+    const manualMode = Boolean(v.manual?.selected);
+    if (v.state !== 'active' || !manualMode) stopDrag();
+    if (over) { ended = true; events?.close(); return; }
+
+    const canUse = v.state === 'active' || v.state === 'waiting';
+    $('set-speed').textContent = `${v.manual?.selected ? 'Volgsnelheid max' : 'Ingesteld'} ${percent(v.speed ?? 0)}`;
+    // One machine bar: live position, and in mouse mode also the reachable band
+    $('stage').dataset.mode = manualMode ? 'manual' : 'live';
+    $('stage').setAttribute('aria-disabled', String(!manualMode || v.state !== 'active'));
+    $('stage').setAttribute('aria-label', manualMode ? 'Machine: houd ingedrukt en sleep om te bedienen' : 'Machine: live positie');
+    $('band').classList.toggle('hidden', !manualMode);
+    $('band-label').textContent = manualMode ? `bereik ${percent(v.manual.from)}–${percent(v.manual.to)}` : '';
+    if (manualMode) {
+      $('band').style.left = `${v.manual.from * 100}%`;
+      $('band').style.width = `${(v.manual.to - v.manual.from) * 100}%`;
+    }
+    $('stage-hint').classList.toggle('manual', manualMode);
+    $('stage-hint').textContent = manualMode
+      ? 'Houd ingedrukt in de balk en sleep. De machine volgt binnen het gemarkeerde bereik. Loslaten: de machine blijft staan.'
+      : 'De stream kan enkele seconden achterlopen op deze weergave.';
+    const names = `${v.manual ? 'manual\n' : ''}${v.patterns.join('\n')}`;
+    if ($('patterns').dataset.names !== names) {
+      $('patterns').dataset.names = names;
+      const details = new Map((v.patternDetails ?? []).map((p) => [p.name, p]));
+      $('patterns').replaceChildren(
+        ...(v.manual ? [manualButton()] : []),
+        ...v.patterns.map((name, i) => patternOption(name, details.get(name), i)),
+      );
+    }
+    for (const b of $('patterns').querySelectorAll('[data-pattern]')) {
+      b.classList.toggle('on', !manualMode && b.dataset.pattern === (v.input.pattern ?? v.patterns[0]));
+      b.disabled = !canUse;
+    }
+    const mb = $('patterns').querySelector('[data-mode=manual]');
+    if (mb) {
+      mb.classList.toggle('on', manualMode);
+      mb.disabled = v.state !== 'active';
+    }
+    $('depth-control').classList.toggle('hidden', v.allow !== 'patterns-sliders' || manualMode);
+    $('stroke-control').classList.toggle('hidden', v.allow !== 'patterns-sliders' || manualMode);
+    // Mouse control follows at the highest allowed speed: no speed slider
+    $('sliders').classList.toggle('hidden', manualMode);
+    $('speed-note').textContent = manualMode
+      ? 'Muisbediening volgt op de hoogste toegestane snelheid.'
+      : 'Snelheid is een percentage van de toegestane maximale snelheid.';
+    for (const key of ['speed', 'depth', 'stroke']) {
+      const input = $(key);
+      input.disabled = !canUse || manualMode;
+      if (document.activeElement !== input && !input.dataset.busy) {
+        input.value = v.max[key] > 0 ? Math.round(100 * Math.min(1, v.input[key] / v.max[key])) : 0;
+      }
+      input.nextElementSibling.textContent = `${input.value}%`;
+    }
+  }
+
+  // Sliders: 0..100% of what the performer allows; at most 5 updates per second
+  let pending = null;
+  let timer = null;
+  function send(data) {
+    pending = { ...(pending ?? {}), ...data };
+    if (timer) return;
+    timer = setTimeout(async () => {
+      const body = pending;
+      pending = null;
+      timer = null;
+      if (!view || view.state === 'paused' || ended) return;
+      try { await post('input', body); } catch (error) { $('message').textContent = error.message; }
+    }, 200);
+  }
+  for (const key of ['speed', 'depth', 'stroke']) {
+    const input = $(key);
+    input.oninput = () => {
+      input.dataset.busy = '1';
+      input.nextElementSibling.textContent = `${input.value}%`;
+      send({ [key]: (Number(input.value) / 100) * (view?.max[key] ?? 1) });
+      clearTimeout(input.busyTimer);
+      input.busyTimer = setTimeout(() => { delete input.dataset.busy; }, 1000);
+    };
+  }
+
+  let drag = null;
+  const pad = $('stage');
+
+  // The bar shows the whole machine; the pointer is clamped to the allowed
+  // band and sent as a fraction of that band.
+  function pointerPosition(event) {
+    const { left, width } = pad.getBoundingClientRect();
+    const x = Math.max(0, Math.min(1, (event.clientX - left) / width));
+    const { from, to } = view?.manual ?? { from: 0, to: 1 };
+    const clamped = Math.max(from, Math.min(to, x));
+    $('target').style.left = `${clamped * 100}%`;
+    return to > from ? (clamped - from) / (to - from) : 0;
+  }
+
+  function stopDrag() {
+    if (!drag) return;
+    const current = drag;
+    drag = null;
+    pad.dataset.dragging = 'false';
+    $('target').classList.add('hidden');
+    clearTimeout(current.timer);
+    post('input', { drag: { action: 'stop', id: current.id } }, true).catch(() => {});
+  }
+
+  // Live position: ~20 updates per second while it changes, a heartbeat
+  // otherwise. A few requests may overlap (slow tunnels); the server keeps
+  // only the newest by sequence number.
+  const MOVE_EVERY_MS = 50;
+  const HEARTBEAT_MS = 250;
+  const MAX_IN_FLIGHT = 3;
+  function moveDrag(current) {
+    if (drag !== current) return;
+    current.timer = setTimeout(() => moveDrag(current), MOVE_EVERY_MS);
+    const now = performance.now();
+    const changed = current.position !== current.sentPosition;
+    if (!changed && now - current.sentAt < HEARTBEAT_MS) return;
+    if (current.inFlight >= MAX_IN_FLIGHT) return;
+    current.inFlight++;
+    current.sentAt = now;
+    current.sentPosition = current.position;
+    post('input', { drag: { action: 'move', id: current.id, position: current.position, seq: ++current.seq } })
+      .catch((error) => {
+        if (drag === current) {
+          stopDrag();
+          $('message').textContent = error.message;
+        }
+      })
+      .finally(() => { current.inFlight--; });
+  }
+
+  pad.onpointerdown = async (event) => {
+    if (drag || view?.state !== 'active' || !view.manual?.selected || event.button !== 0 || !event.isPrimary) return;
+    pad.setPointerCapture(event.pointerId);
+    pad.dataset.dragging = 'true';
+    $('target').classList.remove('hidden');
+    const id = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+      (byte) => byte.toString(16).padStart(2, '0')).join('');
+    const current = { id, pointer: event.pointerId, position: pointerPosition(event), seq: 0, inFlight: 0, sentAt: -Infinity, sentPosition: null };
+    drag = current;
+    try {
+      await post('input', { drag: { action: 'start', id } });
+      if (drag === current) moveDrag(current);
+      else post('input', { drag: { action: 'stop', id } }, true).catch(() => {});
+    } catch (error) {
+      if (drag === current) {
+        stopDrag();
+        $('message').textContent = error.message;
+      }
+    }
+  };
+  pad.onpointermove = (event) => {
+    if (drag?.pointer === event.pointerId) drag.position = pointerPosition(event);
+  };
+  for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    pad.addEventListener(event, (e) => { if (drag?.pointer === e.pointerId) stopDrag(); });
+  }
+  addEventListener('pagehide', stopDrag);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) stopDrag(); });
+
+  if (!/^[A-Za-z0-9_-]{16,64}$/.test(token ?? '')) fail('Geen toegang', 'Deze link klopt niet.');
+  else claim();
+</script>
+</body>
+</html>

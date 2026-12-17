@@ -2,15 +2,28 @@
 #![no_main]
 
 use {esp_backtrace as _, esp_println as _};
-use ossm::{Ossm, OssmMode, patterns};
+use ossm::{Ossm, OssmMode, SupervisorCell, patterns};
 
-esp_bootloader_esp_idf::esp_app_desc!();
+// The project name is the board, so updates over WiFi can check they fit it
+esp_bootloader_esp_idf::esp_app_desc!(
+    env!("CARGO_PKG_VERSION"),
+    env!("CARGO_BIN_NAME"),
+    esp_bootloader_esp_idf::BUILD_TIME,
+    esp_bootloader_esp_idf::BUILD_DATE,
+    esp_bootloader_esp_idf::ESP_IDF_COMPATIBLE_VERSION,
+    esp_bootloader_esp_idf::MMU_PAGE_SIZE,
+    0,
+    u16::MAX
+);
+
+static SUPERVISOR: SupervisorCell<OssmMode> = SupervisorCell::new();
 
 #[esp_rtos::main]
 async fn main(spawner: embassy_executor::Spawner) {
-    let p = esp_hal::init(esp_hal::Config::default());
+    let p = esp_hal::init(ossm_esp::hal_config());
 
     let config = esp32s3::Config {
+        variant: env!("CARGO_BIN_NAME"),
         indicator: Some(ossm_esp::indicator::led::Config {
             pin: p.GPIO21.into(),
             on: esp_hal::gpio::Level::Low,
@@ -26,12 +39,15 @@ async fn main(spawner: embassy_executor::Spawner) {
         timg0: p.TIMG0,
         sw_int: p.SW_INTERRUPT,
         cpu_ctrl: p.CPU_CTRL,
+        lpwr: p.LPWR,
+        #[cfg(feature = "websocket")]
+        flash: p.FLASH,
     };
 
     // Start in pattern mode, matching how the firmware behaved before modes.
     Ossm::new(esp32s3::Esp32s3::new(spawner, config))
         .mode(OssmMode::Patterns, patterns)
         .start_in(OssmMode::Patterns)
-        .run()
+        .run(&SUPERVISOR)
         .await
 }

@@ -56,6 +56,7 @@ enum Indicator {
 enum Feature {
     Motor(Motor),
     Indicator(Indicator),
+    WebSocket,
 }
 
 struct VariantSpec {
@@ -64,6 +65,8 @@ struct VariantSpec {
     target: &'static str,
     motor: Motor,
     indicator: Indicator,
+    /// Build in the WiFi telemetry server. Enabled when `OSSM_WIFI_SSID` is set.
+    websocket: bool,
 }
 
 impl Variant {
@@ -75,6 +78,7 @@ impl Variant {
                 target: "xtensa-esp32s3-none-elf",
                 motor: Motor::Rs485,
                 indicator: Indicator::Ws2812b,
+                websocket: false,
             },
             Variant::Waveshare => VariantSpec {
                 workspace: "ossm/firmware/esp32s3",
@@ -82,6 +86,7 @@ impl Variant {
                 target: "xtensa-esp32s3-none-elf",
                 motor: Motor::Rs485,
                 indicator: Indicator::Led,
+                websocket: false,
             },
             Variant::SeeedXiao => VariantSpec {
                 workspace: "ossm/firmware/esp32s3",
@@ -89,6 +94,7 @@ impl Variant {
                 target: "xtensa-esp32s3-none-elf",
                 motor: Motor::Rs485,
                 indicator: Indicator::Led,
+                websocket: false,
             },
             Variant::OssmReference => VariantSpec {
                 workspace: "ossm/firmware/esp32",
@@ -96,6 +102,7 @@ impl Variant {
                 target: "xtensa-esp32-none-elf",
                 motor: Motor::Stepdir,
                 indicator: Indicator::Ws2812b,
+                websocket: false,
             },
         }
     }
@@ -126,16 +133,25 @@ impl Feature {
         match self {
             Feature::Motor(motor) => Some(motor.feature()),
             Feature::Indicator(indicator) => indicator.feature(),
+            Feature::WebSocket => Some("websocket"),
         }
     }
 }
 
 impl VariantSpec {
     fn features(&self) -> Vec<Feature> {
-        vec![
+        let mut features = vec![
             Feature::Motor(self.motor),
             Feature::Indicator(self.indicator),
-        ]
+        ];
+        if self.websocket {
+            features.push(Feature::WebSocket);
+        }
+        features
+    }
+
+    fn supports_websocket(&self) -> bool {
+        self.workspace == "ossm/firmware/esp32s3"
     }
 
     fn cargo_features(&self) -> String {
@@ -200,11 +216,19 @@ fn run_build(spec: &VariantSpec) -> Result<PathBuf> {
     Ok(elf)
 }
 
-fn run_flash_and_monitor(elf: &PathBuf, port: Option<&str>) -> Result<()> {
+fn run_flash_and_monitor(spec: &VariantSpec, elf: &PathBuf, port: Option<&str>) -> Result<()> {
     eprintln!("ossm-flash: flashing {}", elf.display());
 
+    let partitions = workspace_root()?.join(spec.workspace).join("partitions.csv");
     let mut cmd = Command::new("espflash");
     cmd.arg("flash").arg("--monitor");
+    cmd.arg("--partition-table").arg(&partitions);
+    // The ESP32-S3 firmware has two app slots for updates over WiFi. Clearing
+    // otadata makes the bootloader start the slot written now (ota_0), also
+    // after an update had selected the other one.
+    if std::fs::read_to_string(&partitions).is_ok_and(|table| table.contains("otadata")) {
+        cmd.arg("--erase-parts").arg("otadata");
+    }
     if let Some(p) = port {
         cmd.arg("--port").arg(p);
     }
@@ -235,6 +259,18 @@ fn main() -> Result<()> {
         spec.motor = motor;
     }
 
+    // `OSSM_WEBSOCKET=1` or WiFi credentials (e.g. from `.env`, which `just`
+    // loads) opt into the telemetry server. See docs/websocket-telemetry.md.
+    let set = |var: &str| std::env::var(var).is_ok_and(|value| !value.is_empty() && value != "0");
+    if set("OSSM_WEBSOCKET") || set("OSSM_WIFI_SSID") {
+        if spec.supports_websocket() {
+            eprintln!("ossm-flash: building with WiFi and WebSocket telemetry");
+            spec.websocket = true;
+        } else {
+            eprintln!("ossm-flash: {} has no WebSocket telemetry support, building without", spec.bin);
+        }
+    }
+
     let elf = if cli.no_build {
         let root = workspace_root()?;
         root.join(spec.workspace)
@@ -250,5 +286,5 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    run_flash_and_monitor(&elf, cli.port.as_deref())
+    run_flash_and_monitor(&spec, &elf, cli.port.as_deref())
 }

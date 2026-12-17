@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>OSSM Live</title>
+<link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.35 var(--font-sans,system-ui),sans-serif;color:var(--foreground,#49475d)}
+button,input,select{font:inherit;color:inherit;touch-action:manipulation}
+button,select{cursor:pointer}
+button{border:none;background:none;display:flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:0 10px;font-weight:600;white-space:nowrap;border-radius:12px;transition:background .16s,opacity .16s,transform .15s}
+button:active{transform:scale(.97)}
+button:disabled{opacity:.52;cursor:default}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #679fff;outline-offset:1px}
+svg{display:block}
+.ico{width:20px;height:20px;flex-shrink:0;fill:none;stroke:currentColor;stroke-width:1.85;stroke-linecap:round;stroke-linejoin:round}
+[hidden]{display:none!important}
+main{width:100%;margin:auto}
+.device{margin:auto;position:relative;max-width:100%;width:100%;container:screen / size;color-scheme:dark;isolation:isolate;border-radius:30px;overflow:hidden;
+--surface:#121219;--panel:#1d1d28;--elev:#272735;--line:#313140;--soft:#383646;--ink:#f7f6fc;--quiet:#afadc2;--purple:#b99aff;--violet:#9d70ff;--green:#57dfae;--red:#ff6677;--tint:#29223e;--shadow:#09071140;
+background:var(--surface);color:var(--ink);box-shadow:0 0 0 1px #8c82ae40,0 6px 16px #10062618;font:15px/1.3 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;font-variant-numeric:tabular-nums;-webkit-tap-highlight-color:transparent}
+.device.light{color-scheme:light;--surface:#f6f6fb;--panel:white;--elev:#efedf8;--line:#e2dfee;--soft:#e1dfee;--ink:#1d1a2e;--quiet:#68637c;--purple:#6637cb;--violet:#8551f1;--green:#00865b;--red:#d8334d;--tint:#f0eafa;--shadow:#48357d14}
+.screen{height:100%;display:grid;grid-template-rows:48px 48px minmax(100px,1fr) 54px minmax(204px,36%) 56px 44px;gap:10px;padding:10px 16px 6px;overflow:auto;overscroll-behavior:contain}
+.top,.brand,.status,.titlebar,.row,.foot,.detail,.heading{display:flex;align-items:center}
+.top{gap:4px}.top .status{white-space:nowrap}
+.brand{font-size:21px;letter-spacing:-.9px;font-weight:820;gap:8px;margin-right:auto}
+.brand svg{width:32px;height:28px;color:var(--purple)}
+.status{font-size:12px;font-weight:600;gap:7px;line-height:1;color:var(--quiet);margin-right:8px}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--green);box-shadow:0 0 0 4px color-mix(in srgb,var(--green) 11%,transparent)}
+.square{width:44px;height:44px;padding:0;flex-shrink:0}
+.top .square:last-child,.titlebar .square:last-child{margin-right:-8px}
+.top .square,.foot button,.titlebar button{color:var(--quiet)}
+.tabs{display:flex;border-radius:15px;padding:2px;background:var(--panel);box-shadow:inset 0 0 0 1px var(--line);gap:3px}
+.tabs button{flex:1;color:var(--quiet);font-weight:650;font-size:15px}
+.tabs .ico{width:19px}
+.tabs [aria-pressed=true]{background:var(--purple);color:#1c103c}
+.light .tabs [aria-pressed=true],.light .primary{color:white}
+.visual{isolation:isolate;position:relative;display:grid;grid-template-rows:40px minmax(0,1fr) 29%;overflow:hidden;border-radius:20px;border:1px solid var(--line);background:radial-gradient(ellipse at 63% 45%,#9660ff1c,transparent 70%),var(--panel)}
+.visual:before{content:"";position:absolute;inset:0;z-index:-1;background-image:linear-gradient(to right,#998acf17 1px,transparent 1px),linear-gradient(to bottom,#998acf17 1px,transparent 1px);background-size:24px 24px;background-position:center;mask-image:linear-gradient(transparent,#000 38%,#000 85%,transparent)}
+.titlebar{padding:3px 14px 0;gap:9px;font-size:13px;font-weight:600}
+.titlebar .dot{margin-left:3px}
+.titlebar .time{font-size:12px;color:var(--quiet);margin-left:auto;font-weight:450}
+.titlebar button{margin-left:-5px}
+.titlebar .ico{width:17px}
+#assembly{width:100%;height:100%;min-height:0;user-select:none;overflow:visible}
+
+.plot{width:100%;height:100%;min-height:0;overflow:visible}
+.trace{stroke:var(--purple);stroke-width:2.1;stroke-linejoin:round;stroke-linecap:round;fill:none;vector-effect:non-scaling-stroke}
+.pick{display:flex;align-items:center;position:relative;border:1px solid var(--line);background:var(--panel);border-radius:15px;padding:0 14px;gap:11px}
+.pick .ico:first-child{color:var(--purple);width:23px;height:23px}
+.pick .ico:last-child{margin-left:auto}
+.pick strong{font-size:16px;letter-spacing:-.15px;font-weight:620;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pick span{color:var(--quiet);font-size:13px}
+.pick select{position:absolute;inset:0;opacity:0;width:100%;height:100%;font-size:16px}
+.pick:focus-within{outline:2px solid var(--purple)}
+.faders{background:var(--panel);border:1px solid var(--line);border-radius:19px;padding:5px 16px;display:grid;grid-template-rows:repeat(4,1fr);gap:0}
+.fader{position:relative;display:flex;align-items:start;flex-direction:column;justify-content:center;min-height:0;gap:0}
+.fader.inert{opacity:.45}
+.row{width:100%;font-size:14px;gap:8px;font-weight:530;line-height:20px;pointer-events:none}
+.row .ico{color:var(--quiet);width:17px;height:17px}
+output{color:var(--purple);font-size:14px;font-weight:670;margin-left:auto}
+.range{height:34px;width:100%;position:relative;display:flex;align-items:center}
+input[type=range]{appearance:none;display:block;margin:0;width:100%;height:44px;cursor:pointer;background:transparent;touch-action:none;--bar:linear-gradient(90deg,var(--soft) var(--from,0%),var(--violet) var(--from,0%) var(--to),var(--soft) var(--to))}
+input[type=range]::-webkit-slider-runnable-track{background:var(--bar);height:7px;border-radius:9px}
+input[type=range]::-moz-range-track{background:var(--bar);height:7px;border-radius:9px}
+input[type=range]::-webkit-slider-thumb{appearance:none;width:24px;height:24px;border:3px solid #faf9ff;background:#9964f7;border-radius:50%;margin-top:-8.5px;box-shadow:0 2px 6px #16102444}
+input[type=range]::-moz-range-thumb{width:18px;height:18px;border:3px solid #faf9ff;background:#9964f7;border-radius:50%;box-shadow:0 2px 6px #16102444}
+input:active::-webkit-slider-thumb{box-shadow:0 0 0 7px #b58aff36}
+.actions{display:grid;grid-template-columns:1.2fr 1fr;gap:10px}
+.actions button,.primary,.danger{font-size:16px;font-weight:700;border-radius:15px}
+.primary{background:var(--purple);color:#21133d}
+.danger{color:#fff;background:#d3314e}
+#stop{background:color-mix(in srgb,var(--red) 13%,var(--surface));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--red) 40%,transparent);color:var(--red)}
+.actions .ico{width:19px;height:19px}
+.foot{justify-content:space-between;margin:0 -6px}
+.foot button{font-size:13px;gap:7px;font-weight:530}
+.foot .ico{width:17px}
+.foot .arr{width:13px;margin-left:-4px}
+body{background:#121219}
+body:has(.light){background:#f6f6fb}
+.device{width:min(100%,1600px);height:100vh;height:100dvh;border-radius:0;box-shadow:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+.sheet{padding:0;background:var(--surface);color:var(--ink);border:1px solid var(--line);width:min(100%,500px);max-width:100%;margin:auto auto 0;border-radius:24px 24px 0 0;max-height:96dvh;padding-bottom:env(safe-area-inset-bottom)}
+.sheet[open]{display:flex;flex-direction:column}
+.sheet::backdrop{background:#06041096;backdrop-filter:blur(4px)}
+#sheetStop{margin:8px 18px;flex-shrink:0}
+.device{--accent:var(--purple);--dim:var(--quiet);--grid:var(--line);--fg:var(--ink);--vel:#4db8cb;--acc:#e9a23c}
+#ctrlBtn,.actions button:only-child,.actions #toggle:last-of-type{grid-column:1/-1}
+.actions:has(#stop[hidden]) #toggle{grid-column:1/-1}
+.status{margin-left:auto;font-size:12px}
+.status.on,.good{color:var(--green)}.warn,.off{color:var(--red)}
+.stats{display:grid;grid-template-columns:1fr minmax(0,1.4fr);font-size:13px;gap:12px 8px}
+.stats span:nth-child(odd){color:var(--quiet)}
+.stats span:nth-child(even){text-align:right;overflow-wrap:anywhere}
+#file{max-width:100%;display:block}
+#file::file-selector-button{height:44px;background:var(--elev);color:var(--ink);border-radius:10px;border:none;padding:0 10px}
+#download{color:var(--purple);padding:10px 0;display:block;overflow-wrap:anywhere}
+#release{margin:12px 0 0}
+#graphsPanel canvas{display:block;width:100%;height:175px}
+.series{display:flex;flex-wrap:wrap;justify-content:space-between;font-size:13px}
+.series label{display:flex;align-items:center;min-height:44px;gap:3px}
+.series input{width:18px;height:18px;accent-color:var(--purple)}
+#assembly{touch-action:auto;cursor:default}
+#assembly.manual{touch-action:none;cursor:grab}
+#assembly.manual:active{cursor:grabbing}
+.titlebar #state{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#graphs{margin-right:-8px}
+button,input,select{font-family:inherit}
+@media(min-width:611px){.sheet{margin:auto;border-radius:22px}}
+.heading{padding:10px 12px 9px 20px;justify-content:space-between;border-bottom:1px solid var(--line)}
+h2,h3,p{margin:0}
+h2{font-size:19px;letter-spacing:-.35px}
+h3{font-size:13px;font-weight:600;margin:18px 0 6px;color:var(--purple)}
+h3:first-child{margin-top:0}
+.inside{padding:18px 20px 24px;overflow:auto;overscroll-behavior:contain}
+.inside p{color:var(--quiet);font-size:14px;line-height:1.55;margin-bottom:14px}
+.detail{min-height:32px;font-size:13px;justify-content:space-between;gap:10px;color:var(--quiet)}
+.detail b{color:var(--ink);font-weight:550;text-align:right}
+.inside .entry{display:block;font-weight:600;margin:12px 0}
+.entry input{display:block;width:100%;margin-top:7px;min-height:48px;border-radius:12px;padding:0 12px;border:1px solid var(--line);background:var(--panel);font-size:16px}
+#pin,#repeatPin{letter-spacing:.35em}
+#rememberRow{display:flex;align-items:center;gap:8px;min-height:44px;font-size:14px}
+#remember{width:20px;height:20px;accent-color:var(--purple)}
+#helper{color:var(--purple);display:block;padding:12px 0;font-weight:600}
+#accessMessage{color:var(--red);margin:8px 0}
+.inside>button{width:100%;margin-top:10px;min-height:48px}
+.secondary{background:var(--elev)}
+.notice{background:var(--tint);padding:14px;border-radius:13px;margin:12px 0;font-size:14px;line-height:1.5}
+.notice b{color:var(--purple)}
+.inside .tabs button{padding:0 6px;font-size:13px}
+#bigGraph{height:170px;margin:18px 0;background:repeating-linear-gradient(0deg,var(--line) 0 1px,transparent 1px 34px),var(--panel);border-radius:12px;overflow:hidden}
+progress{width:100%;accent-color:var(--purple)}
+@container screen (height < 710px){
+.screen{grid-template-rows:44px 48px minmax(90px,1fr) 48px minmax(192px,35%) 50px 44px;padding:5px 12px 3px;gap:6px}
+.faders{padding:2px 14px}.range{height:28px}.row,output{font-size:13px}
+.visual{grid-template-rows:34px minmax(0,1fr) 27%}
+}
+@container screen (height < 600px) and (width <= 610px){
+.screen{grid-template-rows:44px 48px minmax(74px,1fr) 46px 184px 46px 44px;gap:4px;padding-block:2px}
+.visual{grid-template-rows:32px minmax(0,1fr) 25%}
+.titlebar{font-size:12px;padding-top:0}.range{height:25px}
+}
+@container screen (width <= 610px) or ((width <= 950px) and (height < 500px)){
+#assembly{--wide-rail:1}
+}
+@container screen (width < 355px){
+.pick span{display:none}.screen{padding-inline:9px}.foot button{font-size:12px}.brand{font-size:19px}.top{gap:0}.top .status{font-size:11px;margin-right:0}.faders{padding-inline:12px}
+}
+@container screen (width > 610px){
+.screen{grid-template-columns:minmax(0,1.22fr) minmax(277px,1fr);grid-template-rows:48px 54px 1fr 54px 44px;gap:12px 20px;padding:16px 22px}
+.top{grid-column:1/-1}.visual{grid-area:3/1/5/2;grid-template-rows:46px minmax(0,1fr) 35%}
+.tabs{grid-area:2/1/3/2}.pick{grid-area:2/2/3/3}.faders{grid-area:3/2/4/3}.actions{grid-area:4/2/5/3}.foot{grid-area:5/1/6/3}
+}
+@container screen (width > 900px){
+.screen{grid-template-columns:minmax(0,1fr) min(38cqw,456px)}
+}
+@container screen (width > 610px) and (height < 500px){
+.screen{grid-template-rows:44px 48px minmax(184px,1fr) 46px;gap:6px 16px;padding:4px 12px}
+.top{grid-column:1}.foot{grid-area:1/2/2/3}
+.faders{padding-block:0}.range{height:24px}
+}
+
+.res{background:var(--panel);border:1px solid var(--line);border-radius:19px;min-width:0}
+.reshead{width:100%;justify-content:flex-start;gap:8px;padding:0 14px 0 16px;border-radius:19px;font-size:14px;font-weight:650}
+.reshead small{margin-left:auto;color:var(--quiet);font-size:12.5px;font-weight:550}
+.reshead .ico{width:17px;color:var(--quiet);transition:transform .2s}
+.res.closed .reshead .ico{transform:rotate(-90deg)}
+.res.closed .resbody{display:none}
+.resbody{padding:0 16px 4px}
+.seg{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:3px;background:var(--elev);border-radius:12px;padding:3px;margin:2px 0 6px}
+.seg button{min-height:38px;padding:0 2px;font-size:12.5px;font-weight:650;color:var(--quiet);border-radius:9px;letter-spacing:-.2px;white-space:normal;line-height:1.1}
+.seg button[aria-pressed=true]{background:var(--purple);color:#1c103c}
+.light .seg button[aria-pressed=true]{color:white}
+.desc{color:var(--quiet);font-size:12.5px;line-height:1.35;min-height:34px}
+.res .fader,#resistancePanel .fader{padding:2px 0}
+.res .range,#resistancePanel .range{height:30px}
+.hint{color:var(--quiet);font-size:12px;font-weight:500}
+.adv{display:flex;justify-content:flex-end}
+.link{color:var(--purple);min-height:40px;padding:0 4px;margin-right:-4px}
+#resistancePanel h3{margin-top:16px}
+#resistancePanel .label{font-size:14px;font-weight:530;margin:8px 0 4px}
+.chip{padding:3px 9px;border-radius:99px;font-size:11.5px;font-weight:700;line-height:16px;background:var(--elev);color:var(--quiet);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex-shrink:1}
+.chip.give{background:#f5b342;color:#120e1c}.chip.hold{background:#5ab4ff;color:#120e1c}.chip.retry{background:#8b5cf6;color:#120e1c}
+.screen.has-res{grid-template-rows:48px 48px minmax(100px,1fr) 54px minmax(204px,36%) auto 56px 44px}
+@container screen (height < 710px){.screen.has-res{grid-template-rows:44px 48px minmax(90px,1fr) 48px minmax(192px,35%) auto 50px 44px}}
+@container screen (height < 600px) and (width <= 610px){.screen.has-res{grid-template-rows:44px 48px minmax(74px,1fr) 46px 184px auto 46px 44px}}
+@container screen (width <= 610px){.titlebar:has(#chip:not([hidden])) .time{display:none}}
+@container screen (width > 610px){
+.screen.has-res{grid-template-rows:48px 54px 1fr auto 54px 44px}
+.has-res .visual{grid-area:3/1/6/2}.has-res .res{grid-area:4/2/5/3}.has-res .actions{grid-area:5/2/6/3}.has-res .foot{grid-area:6/1/7/3}
+}
+@container screen (width > 610px) and (height < 500px){
+.screen.has-res{grid-template-rows:44px 48px minmax(184px,1fr) auto 46px}
+.has-res .foot{grid-area:1/2/2/3}
+}
+
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+<section class="device" id="device" aria-label="OSSM">
+<div class="screen" id="screen">
+<header class="top">
+<div class="brand"><svg viewBox="0 0 36 28" aria-hidden="true"><path d="M3 16v-4m7 11V5m8 21V2m8 19V7m7 10v-6" fill="none" stroke="currentColor" stroke-width="4.5" stroke-linecap="round" transform="translate(2 0) skewX(-9)"/></svg>OSSM</div>
+<span class="status" id="conn" role="status">Connecting…</span>
+<button class="square" id="theme" aria-label="Toggle color theme"></button>
+<button class="square" id="options" aria-label="Settings"></button>
+</header>
+<nav class="tabs" aria-label="Mode"><button id="live" aria-pressed="true"></button><button id="preview" aria-pressed="false"></button></nav>
+<section class="visual" aria-label="Motion">
+<div class="titlebar"><i class="dot" id="dot"></i><span id="state">Waiting…</span><span class="chip" id="chip" role="status" hidden></span><span class="time" id="period">Last 10 s</span><button class="square" id="graphs" aria-label="Enlarge graph"></button></div>
+<svg viewBox="0 0 350 108" id="assembly" role="img" aria-label="Side view of the OSSM with the moving rod">
+<defs>
+<linearGradient id="chrome" x2="0" y2="1"><stop stop-color="#727787"/><stop offset=".18" stop-color="#e3e6ee"/><stop offset=".36" stop-color="#fafaff"/><stop offset=".52" stop-color="#b5bfce"/><stop offset=".75" stop-color="#798295"/><stop offset="1" stop-color="#484e61"/></linearGradient>
+<linearGradient id="housing" x2=".15" y2="1"><stop stop-color="#e0cdff"/><stop offset=".055" stop-color="#b590ff"/><stop offset=".34" stop-color="#9260f4"/><stop offset=".83" stop-color="#7338cf"/><stop offset="1" stop-color="#46198b"/></linearGradient>
+<linearGradient id="rim" x2="0" y2="1"><stop stop-color="#c1a8ff"/><stop offset=".14" stop-color="#8350d6"/><stop offset=".9" stop-color="#401581"/><stop offset="1" stop-color="#240c56"/></linearGradient>
+<linearGradient id="rubber" x2="0" y2="1"><stop stop-color="#999aaf"/><stop offset=".12" stop-color="#515368"/><stop offset=".55" stop-color="#343446"/><stop offset=".86" stop-color="#202130"/><stop offset="1" stop-color="#0e0e19"/></linearGradient>
+<radialGradient id="shadow"><stop stop-color="#080611" stop-opacity=".46"/><stop offset="1" stop-color="#090611" stop-opacity="0"/></radialGradient>
+<pattern id="ticks" width="10" height="9" patternUnits="userSpaceOnUse"><path d="M0 0V6" stroke="var(--quiet)" stroke-width="1.5"/></pattern>
+<g id="bolt"><circle r="3.1" fill="#341862"/><circle r="2.1" fill="#c1b2dc"/><path d="M-1 0h2" stroke="#3b3650" stroke-width="1.1"/></g>
+</defs>
+<ellipse id="motorShadow" cx="273" cy="93" rx="72" ry="10" fill="url(#shadow)"/>
+<rect id="zone" x="80" y="12" width="100" height="70" rx="4" fill="var(--violet)" opacity=".12"/>
+<path id="limits" fill="none" stroke="var(--purple)" stroke-width="1.4" stroke-dasharray="3 4"/>
+<g id="ruler">
+<rect x="30" y="90" width="201" height="8" fill="url(#ticks)" opacity=".8"/>
+<path d="M30 90v9m50-9v9m50-9v9m50-9v9m50-9v9" stroke="var(--quiet)"/>
+</g>
+<path id="travel" stroke="var(--purple)" stroke-width="2.5" stroke-linecap="round"/>
+<g id="rod">
+<rect id="shaft" x="0" y="39" width="330" height="16" rx="3" fill="url(#chrome)"/>
+<path id="shine" d="M9 42h314" stroke="#fff" opacity=".8"/>
+<rect x="-4" y="31" width="17" height="32" rx="4" fill="url(#rubber)" stroke="#0f0d1d"/>
+<rect x="-15" y="23" width="17" height="48" rx="4" fill="url(#chrome)" stroke="#4d5061"/>
+<path d="M-12 25v44m4-44v44m4-44v44" stroke="#313346" stroke-width="2.5"/>
+<rect x="2" y="29" width="5" height="36" rx="2" fill="url(#housing)"/>
+<path d="M-11 13L-6 19L-1 13Z" fill="var(--purple)"/>
+</g>
+<g id="motor">
+<rect x="244" y="27" width="84" height="40" rx="6" fill="url(#rubber)"/>
+<rect x="249" y="21" width="13" height="52" rx="3" fill="url(#chrome)"/>
+<rect x="255" y="11" width="57" height="72" rx="10" fill="url(#rim)" stroke="#452378"/>
+<rect x="261" y="9" width="57" height="76" rx="10" fill="url(#housing)" stroke="#b48bff" stroke-width=".8"/>
+<rect x="309" y="14" width="13" height="66" rx="5" fill="url(#rim)"/>
+<rect x="271" y="5" width="40" height="84" rx="9" fill="url(#housing)" stroke="#ac7dff" stroke-width=".9"/>
+<path d="M277 8h26q5 0 5 5" stroke="white" opacity=".4" stroke-linecap="round" fill="none"/>
+<g stroke="#351967" stroke-width="3.6" stroke-linecap="round"><path d="M280 35v24m7-24v24m7-24v24m7-24v24"/></g>
+<g stroke="#e1caff" stroke-width=".8" opacity=".48"><path d="M282 35v24m7-24v24m7-24v24m7-24v24"/></g>
+<use href="#bolt" x="265" y="20"/><use href="#bolt" x="265" y="74"/><use href="#bolt" x="303" y="14"/><use href="#bolt" x="303" y="80"/>
+<rect x="278" y="16" width="10" height="4" rx="2" fill="#321e58"/><rect x="279" y="17" width="8" height="2" rx="1" fill="#45ffcb"/>
+</g>
+</svg>
+<canvas class="plot" id="plot" aria-label="Motion graph"></canvas>
+</section>
+<label class="pick" id="pick"><span>Pattern</span><strong id="patternName">Simple Stroke</strong><select id="pattern" aria-label="Pattern"></select></label>
+<div class="faders" id="faders"></div>
+<section class="res" id="res" aria-label="When it meets resistance" hidden>
+ <button class="reshead" id="resHead" aria-expanded="true" aria-controls="resBody">When it meets resistance<small id="resSummary"></small></button>
+ <div class="resbody" id="resBody">
+  <div class="seg" id="profiles" role="group" aria-label="Profile"></div>
+  <p class="desc" id="profileDesc"></p>
+  <div id="resFaders"></div>
+  <div class="adv"><button class="link" id="resistance">Advanced ›</button></div>
+ </div>
+</section>
+<div class="actions">
+  <button id="ctrlBtn" class="primary">Controls</button>
+  <button id="toggle" class="primary" hidden></button>
+  <button id="stop" hidden></button>
+</div>
+<footer class="foot"><button id="firmware"></button><button id="debug"></button></footer>
+</div>
+<dialog class="sheet" id="sheet" aria-labelledby="heading">
+ <div class="heading"><h2 id="heading"></h2><button class="square" id="close" aria-label="Close"></button></div>
+ <div class="inside" id="optionsPanel" hidden>
+  <h3>Depth and stroke</h3>
+  <div class="tabs" id="unitSeg"><button data-v="rel">Percent</button><button data-v="abs">Millimeters</button></div>
+  <h3>Controls</h3>
+  <p id="modeNote"></p>
+  <p id="fixedPin" hidden>This firmware does not support a custom PIN.</p>
+  <button id="changePin" class="secondary" hidden>Change PIN</button>
+  <button id="access" class="secondary">Pair OSSM</button>
+  <button id="forget" class="secondary" hidden>Forget pairing</button>
+  <button id="reset" class="secondary">Reset preview</button>
+  <h3>Pattern</h3><p id="patternDesc"></p>
+  <button class="secondary" data-panel="resistance" id="resistanceOption" hidden>Torque · Resistance</button>
+  <button class="secondary" data-panel="graphs">Motion graph</button>
+  <button class="secondary" data-panel="firmware">Firmware</button>
+  <button class="secondary" data-panel="debug">Debug</button>
+ </div>
+ <div class="inside" id="resistancePanel" hidden>
+  <p>Fine-tuning for the four steps. Changing anything here switches the profile to Custom. Applies only to Torque, until the OSSM restarts.</p>
+  <h3>Give way</h3>
+  <div id="advGive"></div>
+  <h3>Retry</h3>
+  <div id="advRetry"></div>
+  <p class="label" id="rforceLabel">Retry force</p>
+  <div class="seg" id="rforce" role="group" aria-labelledby="rforceLabel"><button data-v="softer">Softer</button><button data-v="same">Same</button><button data-v="build">Build up</button></div>
+  <h3>After the last attempt</h3>
+  <div class="seg" id="after" role="group" aria-label="After the last attempt"><button data-v="shorter">Shorter stroke</button><button data-v="reverse">Reverse</button><button data-v="pause">Pause</button></div>
+  <div id="advAfter"></div>
+  <h3>Detection</h3>
+  <div id="advDetect"></div>
+  <h3>Motor</h3>
+  <div id="advMotor"></div>
+  <p>At a lower motor output, Torque also limits speed and acceleration. If the way back is blocked too, the motor stops. Check the motion before you start again.</p>
+  <p id="trackingMessage" role="status"></p>
+  <button class="primary" id="advDone">Done</button>
+ </div>
+ <form class="inside" id="accessPanel" hidden autocomplete="off">
+  <p id="accessNote"></p>
+  <a id="helper" href="./ossm-setup.html" download>Download pairing helper</a>
+  <div id="pairFields">
+   <p>Open the downloaded file in Chrome or Edge and choose USB or Bluetooth. You can also scan the QR code on the M5.</p>
+   <label class="entry">Or paste your pairing link or access key<input id="accessKey" type="password" autocomplete="off" spellcheck="false" autocapitalize="off"></label>
+  </div>
+  <label class="entry"><span id="pinLabel"></span><input id="pin" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off"></label>
+  <label class="entry" id="repeatRow">Repeat PIN<input id="repeatPin" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off"></label>
+  <label id="rememberRow"><input type="checkbox" id="remember">Also remember the PIN on this device</label>
+  <p id="accessMessage" role="status"></p>
+  <button class="primary" id="accessSubmit" type="submit"></button>
+ </form>
+ <div class="inside" id="graphsPanel" hidden>
+  <div class="series">
+   <label><input type="checkbox" data-s="p" checked> Position</label>
+   <label><input type="checkbox" data-s="v"> Velocity</label>
+   <label><input type="checkbox" data-s="a"> Acceleration</label>
+  </div>
+  <div id="liveCard"><h3>Live · last 10 s</h3><canvas id="liveChart"></canvas></div>
+  <h3 id="expTitle">Expected trajectory</h3><canvas id="expChart"></canvas>
+ </div>
+ <div class="inside" id="debugPanel" hidden>
+  <h3>Motion</h3>
+  <label class="row" for="duration">Duration <output id="durationV" for="duration"></output></label>
+  <input id="duration" type="range" min="2" max="60" value="20">
+  <div class="stats">
+      <span>Peak velocity</span><span id="stVel">–</span>
+      <span>Peak accel</span><span id="stAcc">–</span>
+      <span>Samples</span><span id="stN">–</span>
+      <span>Live samples/s</span><span id="stRate">–</span>
+      <span>Telemetry</span><span id="stFw">–</span>
+  </div>
+  <h3>Machine</h3>
+  <div class="stats">
+      <span>Motor</span><span id="stMotor">–</span>
+      <span>Calibration</span><span id="stHoming">–</span>
+      <span>Fault</span><span id="stFault">–</span>
+      <span>Torque limit</span><span id="stTorque">–</span>
+      <span>Commanded</span><span id="stPos">–</span>
+      <span>Measured position</span><span id="stMeasured">–</span>
+      <span>Position error</span><span id="stError">–</span>
+      <span>Motor current (paused)</span><span id="stAmps">–</span>
+      <span>Recovery</span><span id="stRecovery">–</span>
+      <span>Uptime</span><span id="stUptime">–</span>
+      <span>Last restart</span><span id="stReset">–</span>
+      <span>Free memory</span><span id="stHeap">–</span>
+      <span id="lblPanic" hidden>Last crash</span><span id="stPanic" hidden style="overflow-wrap:anywhere"></span>
+      <span>Connected apps</span><span id="stClients">–</span>
+      <span>Connection</span><span id="stSecure">–</span>
+  </div>
+ </div>
+ <div class="inside" id="firmwarePanel" hidden>
+  <p id="board"></p>
+  <button class="primary" id="check">Check for updates</button>
+  <p id="release" aria-live="polite"></p>
+  <a id="download" target="_blank" rel="noopener noreferrer" hidden>Download OTA file</a>
+  <h3>Install over Wi-Fi</h3>
+  <p>Choose a trusted OTA file for this board. The motor stops and the machine restarts. Keep the power on.</p>
+  <input id="file" type="file" accept=".bin">
+  <p class="notice" role="status" id="updateStatus"></p>
+  <button id="install" class="primary" disabled>Stop and install OTA update</button>
+ </div>
+ <button id="sheetStop" class="danger" hidden>Stop OSSM</button>
+</dialog>
+</main>
+<script type="module" src="./viewer.js"></script>
+</body>
+</html>

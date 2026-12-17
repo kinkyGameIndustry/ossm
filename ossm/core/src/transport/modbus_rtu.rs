@@ -9,6 +9,30 @@ const RESPONSE_TIMEOUT_MS: u64 = 100;
 const MAX_RETRIES: usize = 3;
 const POLL_DELAY_US: u32 = 20;
 const INTER_COMMAND_DELAY_US: u32 = 2_000;
+// Modbus RTU t3.5 for links above 19200 baud. Only use this for
+// alternating position writes and feedback reads at the operating baud.
+const FAST_FRAME_GAP_US: u32 = 1_750;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Frame {
+    Feedback,
+    Regular,
+    Raw,
+}
+
+fn frame_gap_us(baud: u32, previous: Frame, next: Frame) -> u32 {
+    if baud > 19_200
+        && matches!(
+            (previous, next),
+            (Frame::Feedback, Frame::Raw) | (Frame::Raw, Frame::Feedback)
+        )
+    {
+        FAST_FRAME_GAP_US
+    } else {
+        INTER_COMMAND_DELAY_US
+    }
+}
+
 const MIN_FRAME_BYTES: usize = 3;
 const MAX_REGS_PER_READ: usize = 8;
 
@@ -51,6 +75,8 @@ pub trait UartReconfigure {
 pub struct Rs485ModbusTransport<UART, DELAY> {
     uart: UART,
     delay: DELAY,
+    baud: u32,
+    last_response: Option<(Instant, Frame)>,
 }
 
 impl<UART, DELAY> Rs485ModbusTransport<UART, DELAY>
@@ -59,7 +85,29 @@ where
     DELAY: DelayNs,
 {
     pub fn new(uart: UART, delay: DELAY) -> Self {
-        Self { uart, delay }
+        Self {
+            uart,
+            delay,
+            baud: 0,
+            last_response: None,
+        }
+    }
+
+    pub fn with_baudrate(mut self, baud: u32) -> Self {
+        self.baud = baud;
+        self
+    }
+
+    // Only the time *between* frames is constrained. Count time already
+    // spent planning, publishing telemetry or waiting for the next tick.
+    async fn wait_for_bus(&mut self, next: Frame) {
+        if let Some((end, previous)) = self.last_response {
+            let gap = frame_gap_us(self.baud, previous, next);
+            let remaining = u64::from(gap).saturating_sub(end.elapsed().as_micros());
+            if remaining != 0 {
+                self.delay.delay_us(remaining as u32).await;
+            }
+        }
     }
 
     /// Read exactly `buf.len()` bytes, with a deadline.
@@ -104,7 +152,9 @@ where
                 .map_err(|_| TransportError::Corrupt("failed to guess frame length"))?
                 as usize;
         if len > buf.len() {
-            return Err(TransportError::Corrupt("guessed frame length exceeds buffer"));
+            return Err(TransportError::Corrupt(
+                "guessed frame length exceeds buffer",
+            ));
         }
         if len > MIN_FRAME_BYTES {
             self.read_exact(&mut buf[MIN_FRAME_BYTES..len], deadline)
@@ -113,19 +163,63 @@ where
         Ok(len)
     }
 
+    async fn read_registers(
+        &mut self,
+        device_addr: u8,
+        register: u16,
+        count: u16,
+        kind: Frame,
+    ) -> Result<Vec<u16, MAX_REGS_PER_READ>, TransportError<<UART as ErrorType>::Error>> {
+        let mut modbus_req =
+            rmodbus::client::ModbusRequest::new(device_addr, rmodbus::ModbusProto::Rtu);
+        let mut request: Vec<u8, 32> = Vec::new();
+        modbus_req
+            .generate_get_holdings(register, count, &mut request)
+            .map_err(|_| TransportError::Protocol("failed to generate read request"))?;
+        let mut response = [0u8; 32];
+        for attempt in 0..MAX_RETRIES {
+            match self.exchange(&request, &mut response, kind).await {
+                Ok(len) => {
+                    let mut result: Vec<u16, MAX_REGS_PER_READ> = Vec::new();
+                    match modbus_req.parse_u16(&response[..len], &mut result) {
+                        Ok(()) => return Ok(result),
+                        Err(_) => log::warn!(
+                            "Modbus read corrupt response, retry {}/{}",
+                            attempt + 1,
+                            MAX_RETRIES
+                        ),
+                    }
+                }
+                Err(TransportError::Timeout | TransportError::Corrupt(_)) => log::warn!(
+                    "Modbus read timeout/corrupt, retry {}/{}",
+                    attempt + 1,
+                    MAX_RETRIES
+                ),
+                Err(e) => return Err(e),
+            }
+        }
+        Err(TransportError::Timeout)
+    }
+
     /// Send a request and read the raw response. Single attempt, no retry.
     async fn exchange(
         &mut self,
         request: &[u8],
         response_buf: &mut [u8],
+        kind: Frame,
     ) -> Result<usize, TransportError<<UART as ErrorType>::Error>> {
+        self.wait_for_bus(kind).await;
         self.drain_rx();
         self.uart.write_all(request).map_err(TransportError::Uart)?;
         self.uart.flush().map_err(TransportError::Uart)?;
 
-        let deadline =
-            Instant::now() + embassy_time::Duration::from_millis(RESPONSE_TIMEOUT_MS);
-        self.read_response(response_buf, deadline).await
+        let deadline = Instant::now() + embassy_time::Duration::from_millis(RESPONSE_TIMEOUT_MS);
+        let result = self.read_response(response_buf, deadline).await;
+        self.last_response = Some((Instant::now(), kind));
+        if kind == Frame::Regular {
+            self.delay.delay_us(INTER_COMMAND_DELAY_US).await;
+        }
+        result
     }
 }
 
@@ -151,12 +245,9 @@ where
             .map_err(|_| TransportError::Protocol("failed to generate write request"))?;
         let mut response = [0u8; 32];
         for attempt in 0..MAX_RETRIES {
-            match self.exchange(&request, &mut response).await {
+            match self.exchange(&request, &mut response, Frame::Regular).await {
                 Ok(len) => match modbus_req.parse_ok(&response[..len]) {
-                    Ok(()) => {
-                        self.delay.delay_us(INTER_COMMAND_DELAY_US).await;
-                        return Ok(());
-                    }
+                    Ok(()) => return Ok(()),
                     Err(_) => log::warn!(
                         "Modbus write corrupt response, retry {}/{}",
                         attempt + 1,
@@ -180,38 +271,17 @@ where
         register: u16,
         count: u16,
     ) -> Result<Vec<u16, MAX_REGS_PER_READ>, Self::Error> {
-        let mut modbus_req =
-            rmodbus::client::ModbusRequest::new(device_addr, rmodbus::ModbusProto::Rtu);
-        let mut request: Vec<u8, 32> = Vec::new();
-        modbus_req
-            .generate_get_holdings(register, count, &mut request)
-            .map_err(|_| TransportError::Protocol("failed to generate read request"))?;
-        let mut response = [0u8; 32];
-        for attempt in 0..MAX_RETRIES {
-            match self.exchange(&request, &mut response).await {
-                Ok(len) => {
-                    let mut result: Vec<u16, MAX_REGS_PER_READ> = Vec::new();
-                    match modbus_req.parse_u16(&response[..len], &mut result) {
-                        Ok(()) => {
-                            self.delay.delay_us(INTER_COMMAND_DELAY_US).await;
-                            return Ok(result);
-                        }
-                        Err(_) => log::warn!(
-                            "Modbus read corrupt response, retry {}/{}",
-                            attempt + 1,
-                            MAX_RETRIES
-                        ),
-                    }
-                }
-                Err(TransportError::Timeout | TransportError::Corrupt(_)) => log::warn!(
-                    "Modbus read timeout/corrupt, retry {}/{}",
-                    attempt + 1,
-                    MAX_RETRIES
-                ),
-                Err(e) => return Err(e),
-            }
-        }
-        Err(TransportError::Timeout)
+        self.read_registers(device_addr, register, count, Frame::Regular)
+            .await
+    }
+
+    async fn read_feedback_pair(
+        &mut self,
+        device_addr: u8,
+        register: u16,
+    ) -> Result<Vec<u16, MAX_REGS_PER_READ>, Self::Error> {
+        self.read_registers(device_addr, register, 2, Frame::Feedback)
+            .await
     }
 
     async fn raw_transaction(
@@ -230,6 +300,8 @@ where
             .extend_from_slice(&crc)
             .map_err(|_| TransportError::Protocol("request + CRC exceeds frame buffer"))?;
         for attempt in 0..MAX_RETRIES {
+            let paired = matches!(self.last_response, Some((_, Frame::Feedback)));
+            self.wait_for_bus(Frame::Raw).await;
             self.drain_rx();
             self.uart.write_all(&frame).map_err(TransportError::Uart)?;
             self.uart.flush().map_err(TransportError::Uart)?;
@@ -237,13 +309,23 @@ where
             let deadline =
                 Instant::now() + embassy_time::Duration::from_millis(RESPONSE_TIMEOUT_MS);
             let expected_len = response.len();
-            match self.read_exact(&mut response[..expected_len], deadline).await {
+            let result = self
+                .read_exact(&mut response[..expected_len], deadline)
+                .await;
+            self.last_response = Some((Instant::now(), Frame::Raw));
+            match result {
                 Ok(()) => {
-                    self.delay.delay_us(INTER_COMMAND_DELAY_US).await;
+                    if !paired {
+                        self.delay.delay_us(INTER_COMMAND_DELAY_US).await;
+                    }
                     return Ok(expected_len);
                 }
                 Err(TransportError::Timeout | TransportError::Corrupt(_)) => {
-                    log::warn!("Modbus raw timeout/corrupt, retry {}/{}", attempt + 1, MAX_RETRIES);
+                    log::warn!(
+                        "Modbus raw timeout/corrupt, retry {}/{}",
+                        attempt + 1,
+                        MAX_RETRIES
+                    );
                 }
                 Err(e) => return Err(e),
             }
@@ -259,6 +341,8 @@ where
     type Error = UART::Error;
 
     async fn reconfigure_baud(&mut self, baud: u32) -> Result<(), Self::Error> {
-        self.uart.reconfigure_baud(baud).await
+        self.uart.reconfigure_baud(baud).await?;
+        self.baud = baud;
+        Ok(())
     }
 }

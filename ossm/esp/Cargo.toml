@@ -11,7 +11,7 @@ edition = "2024"
 esp32 = ["esp-hal/esp32", "esp-hal-smartled?/esp32"]
 esp32s3 = ["esp-hal/esp32s3", "esp-hal-smartled?/esp32s3"]
 
-motor-rs485 = ["dep:m57aim-motor", "dep:rs485-board"]
+motor-rs485 = ["dep:m57aim-motor", "dep:rs485-board", "dep:embedded-hal-async"]
 motor-stepdir = ["dep:m57aim-motor", "dep:stepdir-board", "dep:embedded-hal-async", "dep:nb"]
 motor-sim = ["dep:sim-motor", "dep:sim-board"]
 indicator-ws2812b = [
@@ -26,6 +26,7 @@ ossm = { package = "ossm-core", path = "../core" }
 esp-hal = { version = "~1.0", default-features = false, features = ["unstable"] }
 embedded-io = "0.6.1"
 embassy-time = "0.5.1"
+log = "0.4"
 critical-section = "1.2"
 
 # motor-rs485

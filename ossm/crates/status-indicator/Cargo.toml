@@ -6,6 +6,9 @@ edition = "2024"
 [features]
 default = ["runtime"]
 runtime = ["dep:ossm", "dep:pattern-engine", "dep:embassy-time", "dep:log"]
+# Show network hints (WiFi, setup window, app control) published with
+# `hints::set`. Without it the LED shows the machine status only.
+hints = []
 
 [dependencies]
 smart-leds = "0.4"

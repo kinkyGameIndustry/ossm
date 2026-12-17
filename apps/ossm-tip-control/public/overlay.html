@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<title>OSSM Overlay</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  /* OBS Browser Source: transparent page, 1920x1080. Options in the URL after #:
+     token=...  (required)   side=right   menu=1 (show the tip menu with amounts)   scale=1.2 */
+  :root {
+    --card: rgba(16, 14, 24, 0.78);
+    --text: #f5f3ff;
+    --muted: #b9b3d6;
+    --accent: #ff4fa3;
+    --accent-2: #8b5cf6;
+    --ok: #34d399;
+    --warn: #fbbf24;
+    --bad: #f87171;
+  }
+  html, body { margin: 0; background: transparent; color: var(--text); font: 600 20px/1.3 system-ui, -apple-system, "Segoe UI", sans-serif; overflow: hidden; }
+  #wrap { position: absolute; bottom: 32px; left: 32px; width: 420px; display: flex; gap: 12px; transform-origin: bottom left; }
+  #wrap.right { left: auto; right: 32px; transform-origin: bottom right; flex-direction: row-reverse; }
+  .stack { flex: 1; display: flex; flex-direction: column; gap: 10px; }
+  .card { background: var(--card); border-radius: 14px; padding: 12px 16px; backdrop-filter: blur(6px); box-shadow: 0 4px 18px rgba(0,0,0,.35); }
+  .label { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+  .row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .bar { height: 10px; border-radius: 5px; background: rgba(255,255,255,.12); overflow: hidden; margin-top: 8px; }
+  .bar > div { height: 100%; width: 0; background: linear-gradient(90deg, var(--accent-2), var(--accent)); transition: width .4s ease; }
+  #status { display: inline-flex; align-items: center; gap: 8px; font-size: 15px; }
+  #dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); }
+  #current-name { font-size: 24px; }
+  #current-user, #queue { color: var(--muted); font-size: 15px; }
+  #tips { display: flex; flex-direction: column; gap: 4px; font-size: 16px; }
+  .tip { animation: pop .5s ease; }
+  .tip b { color: var(--accent); }
+  @keyframes pop { from { transform: translateX(-12px); opacity: 0; } }
+  #stroke { width: 22px; border-radius: 11px; background: var(--card); position: relative; overflow: hidden; }
+  #stroke > div { position: absolute; left: 3px; right: 3px; height: 16px; border-radius: 8px; background: var(--accent); bottom: 3px; box-shadow: 0 0 12px var(--accent); }
+  #menu .item { display: flex; justify-content: space-between; font-size: 16px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="stroke" class="hidden"><div id="knob"></div></div>
+  <div class="stack">
+    <div class="card">
+      <div class="row">
+        <span id="status"><span id="dot"></span><span id="status-text">Verbinden…</span></span>
+      </div>
+      <div id="current" class="hidden">
+        <div class="row" style="margin-top:6px"><span id="current-name"></span><span id="current-time"></span></div>
+        <div id="current-user"></div>
+        <div class="bar"><div id="current-bar"></div></div>
+      </div>
+      <div id="queue" class="hidden" style="margin-top:6px"></div>
+    </div>
+    <div id="goal" class="card hidden">
+      <div class="row"><span class="label" id="goal-label">Goal</span><span id="goal-count"></span></div>
+      <div id="goal-name"></div>
+      <div class="bar"><div id="goal-bar"></div></div>
+    </div>
+    <div id="menu" class="card hidden"><div class="label">Tip menu</div><div id="menu-items"></div></div>
+    <div id="tips-card" class="card hidden"><div class="label">Laatste tips</div><div id="tips"></div></div>
+  </div>
+</div>
+<script type="module">
+  import { connect, options, escapeHtml } from './client.js';
+
+  const $ = (id) => document.getElementById(id);
+  // Settings come from the app (Instellingen > Overlay); options in the URL win
+  let o = {};
+  function applyOverlay(settings) {
+    o = { ...settings };
+    if (options.has('side')) o.side = options.get('side');
+    if (options.has('scale')) o.scale = Number(options.get('scale'));
+    if (options.has('menu')) o.showMenu = options.get('menu') === '1';
+    $('wrap').classList.toggle('right', o.side === 'right');
+    $('wrap').style.transform = o.scale > 0 && o.scale !== 1 ? `scale(${o.scale})` : '';
+  }
+
+  const statusOf = (s) => {
+    if (!s.machine.connected) return ['Machine offline', 'var(--bad)'];
+    if (s.machine.fault) return ['Storing', 'var(--bad)'];
+    if (s.startupHoming) return ['Kalibreren…', 'var(--warn)'];
+    if (s.hold) return [s.hold.reason === 'not-started' ? 'Wacht op start' : 'Gepauzeerd', 'var(--warn)'];
+    if (s.machine.engine === 'homing') return ['Kalibreren…', 'var(--warn)'];
+    if (s.machine.engine === 'playing') return ['Live', 'var(--ok)'];
+    return ['Klaar voor tips', 'var(--ok)'];
+  };
+
+  function renderTips(tips) {
+    const list = $('tips');
+    const previous = new Map(Array.from(list.children, (row) => [row.dataset.tip, row]));
+    const occurrences = new Map();
+    for (const [index, tip] of tips.entries()) {
+      let key = String(tip.id);
+      if (tip.id == null) {
+        const fields = JSON.stringify([tip.at, tip.site, tip.user, tip.tokens, tip.item]);
+        const occurrence = occurrences.get(fields) ?? 0;
+        occurrences.set(fields, occurrence + 1);
+        key = `${fields}-${occurrence}`;
+      }
+      let row = previous.get(key);
+      if (!row) {
+        row = document.createElement('div');
+        row.className = 'tip';
+        row.dataset.tip = key;
+      }
+      const html = `${escapeHtml(o.showNames === false ? 'iemand' : tip.user)} <b>${tip.tokens}</b>${tip.item ? ` → ${escapeHtml(tip.item)}` : ''}`;
+      if (row.dataset.html !== html) {
+        row.dataset.html = html;
+        row.innerHTML = html;
+      }
+      if (list.children[index] !== row) list.insertBefore(row, list.children[index] ?? null);
+      previous.delete(key);
+    }
+    for (const row of previous.values()) row.remove();
+  }
+
+  function render(s) {
+    applyOverlay(s.overlay ?? {});
+    const [text, color] = statusOf(s);
+    $('status-text').textContent = text;
+    $('dot').style.background = color;
+
+    $('current').classList.toggle('hidden', !s.current);
+    if (s.current) {
+      $('current-name').textContent = s.current.name;
+      $('current-time').textContent = `${s.current.remaining}s`;
+      const who = s.current.user && o.showNames !== false ? s.current.user : 'iemand';
+      $('current-user').textContent = s.current.control
+        ? (s.current.connected ? `${who} heeft de controle` : `wacht op ${who}…`)
+        : (s.current.user && o.showNames !== false ? `door ${s.current.user}` : '');
+      $('current-bar').style.width = `${100 * (1 - s.current.remaining / Math.max(1, s.current.total))}%`;
+    }
+    $('queue').classList.toggle('hidden', !s.queue.length);
+    $('queue').textContent = s.queue.length ? `Volgende: ${s.queue[0].name}${s.queue.length > 1 ? ` (+${s.queue.length - 1})` : ''}` : '';
+
+    $('goal').classList.toggle('hidden', !s.goal);
+    if (s.goal) {
+      $('goal-label').textContent = s.goal.done ? 'Goals' : `Goal ${s.goal.index + 1}/${s.goal.count}`;
+      $('goal-name').textContent = s.goal.name;
+      $('goal-count').textContent = s.goal.done ? '' : `${Math.floor(s.goal.progress)} / ${s.goal.target}`;
+      $('goal-bar').style.width = `${Math.min(100, 100 * s.goal.progress / s.goal.target)}%`;
+    }
+
+    $('menu').classList.toggle('hidden', !o.showMenu || !s.tipMenu.length);
+    $('menu-items').innerHTML = s.tipMenu.map((i) =>
+      `<div class="item"><span>${escapeHtml(i.name)}</span><span>${i.min}${i.max > i.min ? (i.max >= 100000 ? '+' : `–${i.max}`) : ''}</span></div>`).join('');
+
+    const tips = o.showTips === false ? [] : s.recentTips.slice(0, 3);
+    $('tips-card').classList.toggle('hidden', !tips.length);
+    renderTips(tips);
+  }
+
+  connect({
+    snapshot: render,
+    motion: (m) => {
+      $('stroke').classList.toggle('hidden', o.showStroke === false);
+      if (o.showStroke === false) return;
+      const h = $('stroke').clientHeight - 22;
+      $('knob').style.bottom = `${3 + h * Math.min(1, Math.max(0, m.position))}px`;
+    },
+    offline: () => { $('status-text').textContent = 'Tip Control offline'; $('dot').style.background = 'var(--bad)'; },
+  });
+</script>
+</body>
+</html>

@@ -12,3 +12,7 @@ target/
 .pnpm-store
 
 .DS_Store
+__pycache__/
+
+# Release images (scripts/release-images.sh)
+/dist/

@@ -25,6 +25,13 @@ const POST_ENABLE_SETTLE_MS: u32 = 800;
 const OPERATING_SPEED_RPM: u16 = 3000;
 const OPERATING_ACCELERATION: u16 = 50000;
 const OPERATING_MAX_OUTPUT: u16 = 600;
+/// Finding the far end: how often the position is read, how many reads
+/// without progress mean the motor stopped against the end, what counts as
+/// progress (steps), and how long the search may take.
+const FAR_END_POLL_INTERVAL_MS: u32 = 50;
+const FAR_END_STILL_POLLS: u32 = 6;
+const FAR_END_PROGRESS_STEPS: i32 = 15;
+const FAR_END_TIMEOUT_MS: u32 = 20_000;
 
 impl<T: ModbusTransport, D> Motor57AIM<Modbus<T>, D> {
     async fn write_register(&mut self, reg: RwRegister, value: u16) -> Result<(), T::Error> {
@@ -246,11 +253,11 @@ impl<T: ModbusTransport, D: DelayNs> Motor for Motor57AIM<Modbus<T>, D> {
     }
 
     async fn set_absolute_position(&mut self, steps: i32) -> Result<(), Self::Error> {
-        Motor57AIM::set_absolute_position(self, steps).await
+        self.set_absolute_position(steps).await
     }
 
     async fn read_absolute_position(&mut self) -> Result<i32, Self::Error> {
-        Motor57AIM::read_absolute_position(self).await
+        self.read_absolute_position().await
     }
 
     async fn set_max_output(&mut self, output: u16) -> Result<(), Self::Error> {
@@ -259,6 +266,29 @@ impl<T: ModbusTransport, D: DelayNs> Motor for Motor57AIM<Modbus<T>, D> {
 }
 
 impl<T: ModbusTransport, D: DelayNs> Rs485Motor for Motor57AIM<Modbus<T>, D> {
+    async fn read_feedback_position(&mut self) -> Result<i32, Self::Error> {
+        let regs = self.interface.transport.read_feedback_pair(
+            self.interface.device_addr,
+            RwRegister::AbsolutePositionLowU16 as u16,
+        ).await?;
+        Ok(((regs[1] as i32) << 16) | regs[0] as i32)
+    }
+
+    async fn read_current_amps(&mut self) -> Result<f32, Self::Error> {
+        Motor57AIM::read_current_amps(self).await
+    }
+
+    async fn tracking_limits(&mut self, limits: Option<(u16, u16)>) -> Result<(), Self::Error> {
+        // Keep the output limit intact, including a lower Torque pattern setting.
+        if let Some((rpm, ramp)) = limits {
+            self.set_speed(rpm).await?;
+            self.set_acceleration(ramp).await
+        } else {
+            self.set_acceleration(OPERATING_ACCELERATION).await?;
+            self.set_speed(OPERATING_SPEED_RPM).await
+        }
+    }
+
     async fn set_dir_polarity(&mut self, reverse: bool) -> Result<(), Self::Error> {
         Motor57AIM::set_dir_polarity(self, reverse).await
     }
@@ -283,5 +313,64 @@ impl<T: ModbusTransport, D: DelayNs> SelfHoming for Motor57AIM<Modbus<T>, D> {
         self.delay.delay_ms(POST_ENABLE_SETTLE_MS).await;
 
         self.configure_max_tracking().await
+    }
+
+    async fn find_far_end(
+        &mut self,
+        target_steps: i32,
+        return_to_steps: i32,
+    ) -> Result<Option<i32>, Self::Error> {
+        // As slow and gentle as the built-in homing at the near end
+        self.set_speed(HOME_SPEED_RPM).await?;
+        self.set_max_output(HOME_MAX_OUTPUT).await?;
+        self.set_absolute_position(target_steps).await?;
+
+        let mut found = None;
+        let mut last = self.read_absolute_position().await?;
+        let mut still = 0;
+        let mut elapsed = 0;
+        while elapsed < FAR_END_TIMEOUT_MS {
+            self.delay.delay_ms(FAR_END_POLL_INTERVAL_MS).await;
+            elapsed += FAR_END_POLL_INTERVAL_MS;
+            let position = self.read_absolute_position().await?;
+            if (target_steps - position).abs() < HOME_STEP_THRESHOLD {
+                log::warn!("No far end found before the search limit");
+                break;
+            }
+            if (position - last).abs() < FAR_END_PROGRESS_STEPS {
+                still += 1;
+                if still >= FAR_END_STILL_POLLS {
+                    found = Some(position);
+                    break;
+                }
+            } else {
+                still = 0;
+            }
+            last = position;
+        }
+        if found.is_none() && elapsed >= FAR_END_TIMEOUT_MS {
+            log::warn!("Finding the far end timed out");
+        }
+
+        let alarm = self.read_alarm_code().await?;
+        if alarm != 0 {
+            log::warn!("Motor alarm {} at the far end, not using the measurement", alarm);
+            found = None;
+        }
+
+        // Back towards home, still slowly
+        self.set_absolute_position(return_to_steps).await?;
+        let mut elapsed = 0;
+        while elapsed < FAR_END_TIMEOUT_MS {
+            self.delay.delay_ms(FAR_END_POLL_INTERVAL_MS).await;
+            elapsed += FAR_END_POLL_INTERVAL_MS;
+            let position = self.read_absolute_position().await?;
+            if (return_to_steps - position).abs() < HOME_STEP_THRESHOLD {
+                break;
+            }
+        }
+
+        self.configure_max_tracking().await?;
+        Ok(found)
     }
 }

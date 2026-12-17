@@ -68,6 +68,11 @@ impl MotionSender {
         self.send_state(StateCommand::Pause).await
     }
 
+    /// Brake and discard the Torque target before another pattern or manual control takes over.
+    pub async fn end_torque(&self) -> StateResponse {
+        self.send_state(StateCommand::EndTorque).await
+    }
+
     pub async fn resume(&self) -> StateResponse {
         self.send_state(StateCommand::Resume).await
     }

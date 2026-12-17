@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<title>OSSM Testomgeving</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #eef0f4; --card: #fff; --text: #16181d; --muted: #646b78; --line: #d9dde5;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0b0d11; --card: #151820; --text: #eceef2; --muted: #8f97a6; --line: #252a35; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 16px; flex-wrap: wrap; }
+  h1 { font-size: 17px; margin: 0; }
+  header a { color: var(--muted); margin-left: 12px; }
+  main { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 12px; padding: 0 12px 12px; }
+  @media (max-width: 1000px) { main { grid-template-columns: minmax(0, 1fr); } }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; }
+  section h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0; padding: 8px 12px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; }
+  section h2 a { color: inherit; text-transform: none; letter-spacing: 0; }
+  iframe { border: 0; width: 100%; background: transparent; }
+  .col { display: grid; gap: 12px; align-content: start; }
+  #stream { aspect-ratio: 16 / 9; height: auto; background: #000; }
+</style>
+</head>
+<body>
+<header>
+  <h1>OSSM Testomgeving</h1>
+  <nav id="environment" class="muted">
+    Alles virtueel: firmware-kern in WebAssembly · tip engine · overlay · nep-camsite
+  </nav>
+</header>
+<main>
+  <div class="col">
+    <section>
+      <h2>Stream (wat OBS uitzendt) <a id="l-stream" target="_blank">open</a></h2>
+      <iframe id="stream"></iframe>
+    </section>
+    <section>
+      <h2>Kijkers (nep-camsite) <a id="l-cam" target="_blank">open</a></h2>
+      <iframe id="cam" style="height:520px"></iframe>
+    </section>
+    <section>
+      <h2>Kijker met controle (telefoon) <span id="viewer-info" style="text-transform:none;letter-spacing:0"></span></h2>
+      <div style="padding:10px 12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;border-bottom:1px solid var(--line)">
+        <button id="open-viewer" disabled style="font:inherit;padding:6px 12px;border-radius:9px">Open de nieuwste controlelink als kijker</button>
+        <span class="muted" style="color:var(--muted)">Tip 300+ tokens en keur goed in het panel.</span>
+      </div>
+      <iframe id="viewer" style="height:640px;max-width:420px;margin:0 auto;display:block"></iframe>
+    </section>
+  </div>
+  <div class="col">
+    <section>
+      <h2>Performer-panel <a id="l-panel" target="_blank">open</a></h2>
+      <iframe id="panel" style="height:1180px"></iframe>
+    </section>
+    <section>
+      <h2><span id="machine-title">Virtuele OSSM</span> <a id="l-machine" target="_blank">open</a></h2>
+      <iframe id="machine" style="height:760px"></iframe>
+    </section>
+  </div>
+</main>
+<script>
+  fetch('/config.json').then((r) => r.json()).then((c) => {
+    const urls = {
+      stream: '/stream.html',
+      cam: '/cam.html',
+      panel: `${c.appUrl}/panel.html#token=${encodeURIComponent(c.appToken)}`,
+    };
+    for (const [id, url] of Object.entries(urls)) {
+      document.getElementById(id).src = url;
+      document.getElementById(`l-${id}`).href = url;
+    }
+    const machine = `${c.ossmUrl}/`;
+    document.getElementById('l-machine').href = machine;
+    if (c.realOssm) {
+      document.getElementById('environment').textContent = 'Echte OSSM · gesimuleerde tips en stream';
+      document.getElementById('machine-title').textContent = 'Echte OSSM (ossm.local)';
+      document.getElementById('machine').hidden = true;
+    } else {
+      document.getElementById('machine').src = machine;
+    }
+  });
+  let newest = null;
+  const button = document.getElementById('open-viewer');
+  button.onclick = () => {
+    if (!newest) return;
+    document.getElementById('viewer').src = newest.link;
+    document.getElementById('viewer-info').textContent = `· ${newest.user}`;
+  };
+  setInterval(async () => {
+    newest = await fetch('/sim/control-link').then((r) => r.json()).catch(() => null);
+    button.disabled = !newest;
+  }, 1500);
+</script>
+</body>
+</html>

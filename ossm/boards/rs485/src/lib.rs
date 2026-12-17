@@ -45,6 +45,22 @@ impl<M: Rs485Motor + SelfHoming> Board for Rs485Board<M> {
         self.motor.home().await.map_err(BoardError::Motor)
     }
 
+    async fn measure_travel_mm(
+        &mut self,
+        max_travel_mm: f64,
+        return_to_mm: f64,
+    ) -> Result<Option<f64>, Self::Error> {
+        let steps_per_rev = self.motor.steps_per_rev();
+        let target = self.mechanical.mm_to_steps(max_travel_mm, steps_per_rev);
+        let return_to = self.mechanical.mm_to_steps(return_to_mm, steps_per_rev);
+        let far_end = self
+            .motor
+            .find_far_end(target, return_to)
+            .await
+            .map_err(BoardError::Motor)?;
+        Ok(far_end.map(|steps| self.mechanical.steps_to_mm(steps, steps_per_rev)))
+    }
+
     async fn set_position(&mut self, position_mm: f64) -> Result<(), Self::Error> {
         let steps = self
             .mechanical
@@ -72,6 +88,26 @@ impl<M: Rs485Motor + SelfHoming> Board for Rs485Board<M> {
         Ok(self
             .mechanical
             .steps_to_mm(steps, self.motor.steps_per_rev()))
+    }
+
+    async fn feedback(&mut self, current: bool) -> Result<Option<(f64, Option<f32>)>, Self::Error> {
+        let steps = self.motor.read_feedback_position().await.map_err(BoardError::Motor)?;
+        let mm = self.mechanical.steps_to_mm(steps, self.motor.steps_per_rev());
+        let amps = if current {
+            Some(self.motor.read_current_amps().await.map_err(BoardError::Motor)?)
+        } else {
+            None
+        };
+        Ok(Some((mm, amps)))
+    }
+
+    async fn recovery_limits(&mut self, limits: Option<(f64, f64)>) -> Result<(), Self::Error> {
+        let scale = 60.0 / self.mechanical.mm_per_rev() as f64;
+        let motor_limits = limits.map(|(speed, accel)| (
+            (speed * scale).clamp(1.0, 3000.0) as u16,
+            (accel * scale).clamp(1.0, 50000.0) as u16,
+        ));
+        self.motor.tracking_limits(motor_limits).await.map_err(BoardError::Motor)
     }
 
     async fn tick(&mut self) -> Result<(), Self::Error> {

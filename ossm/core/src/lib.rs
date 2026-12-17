@@ -1,11 +1,13 @@
 #![no_std]
 extern crate alloc;
 
+pub mod background;
 mod board;
 mod build_info;
 pub use build_info::BuildMeta;
 mod command;
 pub mod fault;
+pub mod homing;
 mod limits;
 pub mod logging;
 mod mechanical;
@@ -13,9 +15,11 @@ mod motion;
 mod motor;
 mod observer;
 pub mod planner;
+pub mod range;
 mod receiver;
 mod sender;
 mod state;
+pub mod tracking;
 pub mod transport;
 
 pub use board::Board;
@@ -29,7 +33,7 @@ pub use observer::MotionObserver;
 pub use receiver::MotionReceiver;
 pub use sender::MotionSender;
 use state::MotionStateChannels;
-pub use state::{MotionPhase, MotionState};
+pub use state::{MotionPhase, MotionSample, MotionSampleSubscriber, MotionState};
 pub use transport::{
     Modbus, ModbusTransport, PositionFeedback, ReadNonBlocking, Rs485ModbusTransport,
     SoftwarePositionCounter, StepDirConfig, StepDirError, StepDirMotor, StepOutput,

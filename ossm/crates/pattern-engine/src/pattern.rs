@@ -1,7 +1,7 @@
 use embassy_futures::select::{self, Either3};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::watch::Receiver;
-use embassy_time::{Duration, Ticker};
+use embassy_time::{Duration, Instant, Timer};
 use embedded_hal_async::delay::DelayNs;
 use ossm::{Cancelled, MotionSender, MotionCommand};
 
@@ -11,9 +11,10 @@ use crate::util::scale;
 /// Cap on how often state-driven motion updates are forwarded to the controller.
 /// Each forwarded command costs a Ruckig replan;  replans can take 5-15 ms,
 /// so an unthrottled flood of state updates starves the 100 Hz motion loop.
-/// 250 ms keeps replans to ~4 Hz, well under the 10 ms tick budget while
-/// still feeling responsive to slider movement.
-const INPUT_UPDATE_THROTTLE: Duration = Duration::from_millis(250);
+/// A change after a quiet moment is forwarded at once; while a knob or
+/// slider keeps moving, at most every 100 ms (~10 replans per second, as
+/// for manual control), so the machine follows it closely.
+const INPUT_UPDATE_THROTTLE: Duration = Duration::from_millis(100);
 
 pub const MIN_SENSATION: f64 = -1.0;
 pub const MAX_SENSATION: f64 = 1.0;
@@ -79,7 +80,7 @@ impl<'m, D: DelayNs> PatternCtx<'m, D> {
             position: NoPosition,
             speed_factor: 1.0,
             jerk_factor: 0.5,
-            torque: None,
+            torque: TorqueLimit::Fixed(None),
         }
     }
 
@@ -103,6 +104,12 @@ pub struct NoPosition;
 
 pub struct HasPosition(f64);
 
+#[derive(Clone, Copy)]
+enum TorqueLimit {
+    Fixed(Option<f64>),
+    Sensation,
+}
+
 /// Builder for a single motion command.
 ///
 /// Created via [`PatternCtx::motion()`]. Call `.position()` before `.send()` -
@@ -112,7 +119,7 @@ pub struct MotionBuilder<'a, 'm, D: DelayNs, P> {
     position: P,
     speed_factor: f64,
     jerk_factor: f64,
-    torque: Option<f64>,
+    torque: TorqueLimit,
 }
 
 impl<'a, 'm, D: DelayNs, P> MotionBuilder<'a, 'm, D, P> {
@@ -131,11 +138,15 @@ impl<'a, 'm, D: DelayNs, P> MotionBuilder<'a, 'm, D, P> {
         self
     }
 
-    /// Set the torque limit as a factor between 0.0 and 1.0.
-    ///
-    /// `None` (the default) uses the motor's default torque.
+    /// Set a fixed output fraction for the move.
     pub fn torque(mut self, factor: f64) -> Self {
-        self.torque = Some(factor);
+        self.torque = TorqueLimit::Fixed(Some(factor));
+        self
+    }
+
+    /// Recompute Torque output on live updates as well as each new stroke.
+    pub fn torque_from_sensation(mut self) -> Self {
+        self.torque = TorqueLimit::Sensation;
         self
     }
 }
@@ -172,6 +183,10 @@ fn compute_command(
         speed,
         jerk,
         torque,
+        retarget: false,
+        acceleration: None,
+        arrival_velocity: 0.0,
+        min_duration: None,
     }
 }
 
@@ -180,35 +195,157 @@ impl<'a, 'm, D: DelayNs> MotionBuilder<'a, 'm, D, HasPosition> {
         let fraction = self.position.0.clamp(0.0, 1.0);
         let speed_factor = self.speed_factor;
         let jerk_factor = self.jerk_factor;
-        let torque = self.torque;
+        let command = |state: &PatternState| {
+            let torque = match self.torque {
+                TorqueLimit::Fixed(value) => value,
+                TorqueLimit::Sensation => Some(scale(state.sensation, MIN_SENSATION, MAX_SENSATION, 0.0, 1.0)),
+            };
+            compute_command(state, fraction, speed_factor, jerk_factor, torque)
+        };
 
         let state = self.ctx.state();
-        let cmd = compute_command(&state, fraction, speed_factor, jerk_factor, torque);
+        let cmd = command(&state);
         self.ctx.motion.begin_motion(cmd);
 
         let mut move_done = core::pin::pin!(self.ctx.motion.await_motion());
-        let mut throttle = Ticker::every(INPUT_UPDATE_THROTTLE);
+        // When the last update was forwarded; none yet in this move
+        let mut last_update: Option<Instant> = None;
         let mut pending: Option<PatternState> = None;
 
         loop {
+            // Forward a waiting change once the throttle allows it
+            let next_update = match (&pending, last_update) {
+                (Some(_), Some(last)) => last + INPUT_UPDATE_THROTTLE,
+                (Some(_), None) => Instant::now(),
+                (None, _) => Instant::MAX,
+            };
             match select::select3(
                 move_done.as_mut(),
                 self.ctx.state_receiver.changed(),
-                throttle.next(),
+                Timer::at(next_update),
             )
             .await
             {
                 Either3::First(result) => return result,
                 Either3::Second(new_state) => {
-                    pending = Some(new_state);
+                    let now = Instant::now();
+                    if last_update.is_none_or(|last| now >= last + INPUT_UPDATE_THROTTLE) {
+                        let cmd = command(&new_state);
+                        self.ctx.motion.update_motion(cmd);
+                        last_update = Some(now);
+                        pending = None;
+                    } else {
+                        pending = Some(new_state);
+                    }
                 }
                 Either3::Third(()) => {
                     if let Some(state) = pending.take() {
-                        let cmd = compute_command(&state, fraction, speed_factor, jerk_factor, torque);
+                        let cmd = command(&state);
                         self.ctx.motion.update_motion(cmd);
+                        last_update = Some(Instant::now());
                     }
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Within rounding of `expected`.
+    fn assert_near(actual: f64, expected: f64) {
+        assert!(
+            (actual - expected).abs() < 1e-9,
+            "expected {expected}, got {actual}"
+        );
+    }
+
+    fn state(depth: f64, stroke: f64, speed: f64) -> PatternState {
+        PatternState {
+            depth,
+            stroke,
+            speed,
+            sensation: 0.0,
+        }
+    }
+
+    /// Positions are a fraction of the stroke, which ends at `depth`.
+    fn position(state: &PatternState, fraction: f64) -> f64 {
+        compute_command(state, fraction, 1.0, 0.5, None).position
+    }
+
+    #[test]
+    fn the_stroke_ends_at_depth() {
+        let state = state(0.8, 0.5, 1.0);
+        assert_near(position(&state, 0.0), 0.3);
+        assert_near(position(&state, 0.5), 0.55);
+        assert_near(position(&state, 1.0), 0.8);
+    }
+
+    #[test]
+    fn the_stroke_is_capped_at_depth() {
+        // A stroke longer than the depth would start above the shallowest
+        // point, so it is cut to the depth.
+        let state = state(0.3, 0.8, 1.0);
+        assert_near(position(&state, 0.0), 0.0);
+        assert_near(position(&state, 1.0), 0.3);
+    }
+
+    #[test]
+    fn no_stroke_holds_at_depth() {
+        let state = state(0.6, 0.0, 1.0);
+        assert_near(position(&state, 0.0), 0.6);
+        assert_near(position(&state, 1.0), 0.6);
+    }
+
+    #[test]
+    fn positions_never_go_deeper_than_depth_or_above_zero() {
+        let steps = [0.0, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0];
+        for depth in steps {
+            for stroke in steps {
+                for fraction in steps {
+                    let state = state(depth, stroke, 1.0);
+                    let position = position(&state, fraction);
+                    assert!(
+                        (0.0..=depth + 1e-9).contains(&position),
+                        "depth {depth}, stroke {stroke}, fraction {fraction} -> {position}",
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn speed_is_the_state_speed_scaled_by_the_move() {
+        let state = state(0.5, 0.5, 0.8);
+        assert_near(compute_command(&state, 0.0, 1.0, 0.5, None).speed, 0.8);
+        assert_near(compute_command(&state, 0.0, 0.5, 0.5, None).speed, 0.4);
+    }
+
+    #[test]
+    fn a_move_cannot_go_faster_than_the_state_speed() {
+        let state = state(0.5, 0.5, 0.8);
+        assert_near(compute_command(&state, 0.0, 2.0, 0.5, None).speed, 0.8);
+        assert_near(compute_command(&state, 0.0, -1.0, 0.5, None).speed, 0.0);
+    }
+
+    #[test]
+    fn jerk_is_clamped() {
+        let state = state(0.5, 0.5, 1.0);
+        assert_near(compute_command(&state, 0.0, 1.0, 0.3, None).jerk, 0.3);
+        assert_near(compute_command(&state, 0.0, 1.0, 1.5, None).jerk, 1.0);
+        assert_near(compute_command(&state, 0.0, 1.0, -0.5, None).jerk, 0.0);
+    }
+
+    #[test]
+    fn torque_passes_through() {
+        let state = state(0.5, 0.5, 1.0);
+        assert_eq!(compute_command(&state, 0.0, 1.0, 0.5, None).torque, None);
+        assert_eq!(
+            compute_command(&state, 0.0, 1.0, 0.5, Some(0.4)).torque,
+            Some(0.4)
+        );
     }
 }

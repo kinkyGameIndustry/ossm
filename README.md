@@ -1,182 +1,262 @@
 # OSSM-rs
 
-An alternative firmware for OSSM written in rust.
+An alternative firmware for the [OSSM](https://github.com/KinkyMakers/OSSM-hardware), written in
+Rust: smooth, jerk-limited motion, 15 patterns you can shape while they play, and remotes over
+ESP-NOW and Bluetooth.
 
-## OSSM Firmware v2.2.0
+## What this firmware adds
 
-This fork adds Wi-Fi, a built-in browser interface and an encrypted WebSocket to
-OSSM-rs. The release runs on the OSSM Alt Edition, Waveshare ESP32-S3-RS485-CAN and
-Seeed XIAO ESP32-S3 with an RS485 breakout. The release source and active firmware
-development are on the [firmware branch](https://github.com/kinkyGameIndustry/ossm/tree/feat/websocket-telemetry).
+This fork of [OSSM-rs](https://github.com/ossm-rs/ossm) adds the `feat/websocket-telemetry` branch. It
+lets you **watch and control the machine from a phone or computer**. The ESP32-S3 serves
+the interface itself. Once the OSSM is on your Wi-Fi, open [ossm.local](http://ossm.local/)
+on the same network. The built-in viewer needs no separate server or cloud account.
 
-### Install from your browser
+| Feature | What you can do |
+|---|---|
+| [Wi-Fi and Bluetooth setup](#getting-the-machine-on-your-wifi) | Join your home network with Home Assistant's **Improv via BLE**, a compatible M5 remote or build settings. If the network is unavailable, the machine falls back to direct control. |
+| [Live web interface](#the-live-viewer) | Compare movement with the expected pattern, check calibration and faults, or try a pattern in **Preview** without moving the machine. |
+| [Mouse and touch control](#move-the-rod-with-a-mouse-or-finger) | Drag the rod tip in **Live** to set a position. The firmware updates the target during motion and holds the final position. |
+| [Encrypted WebSocket](#building-apps) | Stream motion samples at 100 Hz, read machine status and build a controller using the same commands as the viewer. |
+| [M5 remote](https://github.com/kinkyGameIndustry/OSSM-M5-Remote/tree/home-wifi-channel) | Read the machine's pattern list, select patterns by name and open the viewer from a QR code. |
+| 🆕 [Updates over WiFi](docs/websocket-telemetry.md#firmware-updates) | Open **Firmware** in the viewer to check for releases and install an OTA file. OSSM Streaming Tools and the example script also support Wi-Fi updates. |
+| [Status LED](#status-led-colors) | On OSSM Alt, see when Wi-Fi is connecting, setup is available or an app has control. |
 
-Download the `.bin` for your exact board from the
-[v2.2.0 release](https://github.com/kinkyGameIndustry/ossm/releases/tag/v2.2.0)
-(not the `-ota.bin` files, which are for updates over Wi-Fi).
-Connect the controller with a USB data cable and open the
-[Espressif Web Flasher](https://espressif.github.io/esptool-js/index.html) in desktop Chrome
-or Edge. Click **Connect**, choose the controller's serial port and select the image
-at flash address `0x0`. Click **Program** and wait for it to finish. These full images
-replace saved Wi-Fi settings and the WebSocket key.
+The optional [Tip Control app](apps/ossm-tip-control/README.md) runs on your computer.
+It uses the WebSocket for tip actions, an OBS overlay and temporary viewer controls.
+The app has its own settings and access links.
 
-The [installation guide](https://github.com/kinkyGameIndustry/ossm/blob/feat/websocket-telemetry/docs/web-flashing.md)
-lists the filenames, USB troubleshooting steps and phone setup instructions.
+![The live viewer](docs/images/websocket-telemetry/1-live.png)
 
-![Espressif Web Flasher with the Connect button in the Program section](docs/images/websocket-telemetry/espressif-web-flasher.png)
+**Contents**
 
-*Espressif Web Flasher before connecting. Click **Connect** under **Program** to select the USB serial port.*
-
-### Updates over Wi-Fi
-
-From v2.1.0 the OSSM installs later releases over Wi-Fi, so the USB flash is needed only
-once. Use **Settings → OSSM firmware** in
-[OSSM Streaming Tools](https://github.com/kinkyGameIndustry/ossmstreamingtools), or
-`scripts/ossm-client.py --update` on the firmware branch. Updates keep your Wi-Fi settings
-and WebSocket key. If an update does not start properly, the OSSM goes back to the previous
-firmware by itself.
-
-Coming from v2.0.0 or older: flash v2.2.0 over USB once. It brings a new partition table with
-two firmware slots. See
-[firmware updates](https://github.com/kinkyGameIndustry/ossm/blob/feat/websocket-telemetry/docs/websocket-telemetry.md#firmware-updates).
-
-### Wi-Fi and network fallback
-
-Once the OSSM joins your local network, open [ossm.local](http://ossm.local/) from a
-device on that network. If the name does not resolve, use the IP address from the
-serial log or M5 remote. If the saved network remains unreachable for 30 seconds,
-the firmware falls back to direct ESP-NOW on channel 1, enables Bluetooth setup
-and retries the saved network every two minutes while stationary.
-
-### Bluetooth Improv and Home Assistant
-
-Improv via BLE sends Wi-Fi credentials to a stationary OSSM while Bluetooth setup
-is available. On **Android**, open [Improv Wi-Fi](https://www.improv-wifi.com/) in
-Chrome, choose **Improv via BLE**, select the OSSM and enter your network details.
-On **iPhone**, open Home Assistant in the Companion app or Safari and find the
-discovered **Improv via BLE** device under **Settings → Devices & services**.
-Home Assistant's Bluetooth host or proxy needs to be within range of the OSSM.
-The Improv website's Bluetooth setup is unavailable in iPhone browsers.
-
-Improv transmits Wi-Fi credentials without BLE encryption. Use it in a trusted
-location or use the encrypted M5 provisioning method below. After successful
-Bluetooth setup, the OSSM saves the network and restarts once the motor is off.
-Booting with a working network leaves Bluetooth off to free memory and reduce
-radio contention. Open the viewer once the OSSM rejoins Wi-Fi.
-
-### Built-in web interface
-
-Enter the access key when prompted or scan the private M5 viewer QR code. **Live**
-shows the rod's position, recent motion, the expected pattern and machine status,
-including homing and faults. **Preview** simulates patterns in the browser.
-
-To move the machine, choose **Live → Control** and enter the six-digit control
-code. **Play**, **Pause** and **Stop** appear once the page shows **In control**.
-Pause preserves calibration. Stop disables the motor, so the next start homes
-again. The startup log prints the key and control code. From v2.2.0 the OSSM makes its
-control code once and keeps it across restarts and updates; the app in control can change
-it, for example under **Settings → Control code** in
-[OSSM Streaming Tools](https://github.com/kinkyGameIndustry/ossmstreamingtools). Read both
-once in the serial log right after flashing, see the
-[installation guide](https://github.com/kinkyGameIndustry/ossm/blob/feat/websocket-telemetry/docs/web-flashing.md).
-Keep both credentials private.
-
-![OSSM Live viewer with the rod, motion charts and Play, Pause and Stop controls](docs/images/websocket-telemetry/7-control.png)
-
-*The OSSM Live viewer after taking control. Play, Pause and Stop appear below the rod.*
-
-### Live mouse and touch movement
-
-While **In control**, grab the tip of the rod in the drawing and drag it
-horizontally with a mouse or finger. **This moves the physical machine.** The
-firmware updates the target during motion and keeps travel within the selected
-depth and stroke. At 70% depth and 30% stroke, the allowed range is 40–70%.
-Releasing sends the final target, which the rod can finish moving to and hold.
-The first move after power-up or Stop can start homing. Use **Pause** to interrupt
-movement or **Play** to return to a pattern.
-
-### Encrypted WebSocket and live telemetry
-
-Apps connect to `ws://ossm.local/ws` and authenticate with the access key before
-receiving encrypted motion samples at 100 Hz, pattern settings and machine status.
-To send commands such as `play`, `pause`, `stop` or `move`, also authenticate with
-the six-digit code. One client at a time holds control. If it disconnects or goes
-silent for two seconds, the firmware pauses motion and releases control.
-
-See the [protocol guide and client examples](https://github.com/kinkyGameIndustry/ossm/blob/feat/websocket-telemetry/docs/websocket-telemetry.md).
-
-### M5 remote and status LED
-
-The [compatible M5 remote](https://github.com/kinkyGameIndustry/OSSM-M5-Remote/tree/home-wifi-channel)
-can provision Wi-Fi over encrypted BLE, open the viewer from a QR code and read the
-machine's pattern list. For Wi-Fi setup, configure the network on the remote, select
-**WiFi** and press **Save** while Bluetooth setup is available on the stationary OSSM.
-The remote uses the router's channel for ESP-NOW when both devices are on Wi-Fi.
-
-On the OSSM Alt Edition, cyan LED signals show Wi-Fi joining or unavailable,
-white blips show when setup is available and a breathing LED indicates app control.
-The [firmware LED guide](https://github.com/kinkyGameIndustry/ossm/blob/feat/websocket-telemetry/README.md#status-led-colors)
-explains the signals.
-
-### Optional Tip Control companion app
-
-Tip Control runs on a separate computer. It connects through the firmware's
-WebSocket to map streaming tips to patterns, show an OBS overlay and grant
-temporary viewer control within performer-defined limits.
-[Tip Control setup guide](https://github.com/kinkyGameIndustry/ossm/blob/feat/websocket-telemetry/apps/ossm-tip-control/README.md)
-
-## Quick Links
-
-- [Why](#why)
+- [What it does](#what-it-does)
 - [Supported hardware](#supported-hardware)
-- [Installing firmware](#installing-firmware)
+- [Installing the firmware](#installing-the-firmware)
+- [Using the machine](#using-the-machine)
+- [🆕 WiFi, live viewer and apps](#-wifi-live-viewer-and-apps)
 - [Status LED colors](#status-led-colors)
 - [Safety and disclaimers](#safety-and-disclaimers)
-- [Features](#features)
-  - [Under the hood](#under-the-hood)
-- [Anatomy](#anatomy)
-- [Contributing](#contributing)
-- [Shoulders of giants](#shoulders-of-giants)
+- [Why Rust](#why)
+- [Anatomy](#anatomy) and [Contributing](#contributing)
 
-## Why
+## What It Does
 
-While the original OSSM firmware does the job, rebuilding in Rust gives us a stronger foundation to grow from:
+| | |
+|---|---|
+| **Motion** | Jerk-limited S-curve motion (Ruckig): smooth starts, stops and turns, never beyond the machine's limits for speed, acceleration and travel |
+| **Homing** | Finds its zero point before the first stroke after it is switched on (and after every Stop) |
+| **15 patterns** | From a simple stroke to Knot, Stutter and Humanize, see [Patterns](#patterns). Speed, depth, stroke and sensation change live while a pattern plays |
+| **Remotes** | The [M5 remote](https://github.com/kinkyGameIndustry/OSSM-M5-Remote/tree/home-wifi-channel) over ESP-NOW, and Bluetooth (the OSSM Bluetooth service) |
+| **Status LED** | One color per state, blink codes for faults, see [Status LED colors](#status-led-colors) |
 
-- **Safety** - Rust's type system and ownership model catch entire classes of bugs at compile time. For a project like this, that matters.
-- **Modularity** - The codebase is split into small, focused crates (core library, motor drivers, board support, features) that can be developed and tested independently.
-- **Testability** - Trait-based abstractions mean the motion controller, patterns, and drivers can all be tested without real hardware.
-- **Portability** - The core library is `no_std` and platform-agnostic. It can target ESP32, other microcontrollers, or even compile to WebAssembly for simulation and tooling in the browser.
-- **Telemetry** - Using RS485 for motor communication lets us read back real-time data like position, current draw, voltage, and temperature. This telemetry opens the door to smarter safety checks — detecting stalls, overcurrent, or overheating before they become a problem.
-
-Together, these make the project easier to understand, safer to modify, and more welcoming to contributions from everyone - whether you're writing a new pattern, adding a motor driver, or building a web-based remote.
-
-## Supported hardware
+## Supported Hardware
 
 Boards:
 
-- [OSSM-ALT-Edition](https://github.com/jollydodo/OSSM-ALT-Edition) by [@jollydodo](https://github.com/jollydodo).
+- [OSSM-ALT-Edition](https://github.com/jollydodo/OSSM-ALT-Edition) by [@jollydodo](https://github.com/jollydodo)
+  (`ossm-alt`): a cheap, compact, powerful ESP32-S3 board with built-in 28 V USB-PD.
+- [OSSM Reference Board](https://github.com/KinkyMakers/OSSM-hardware) (`ossm-reference`, ESP32,
+  step/dir): the original OSSM PCB with step/dir motor control and current-sensing homing.
+- [Industrial ESP32-S3-RS485-CAN](https://www.waveshare.com/esp32-s3-rs485-can.htm) by WaveShare (`waveshare`).
+- Seeed Studio's XIAO ESP32-S3 (`seeed-xiao`). You'll need the
+  [XIAO ESP32-S3](https://www.seeedstudio.com/XIAO-ESP32S3-p-5627.html), the
+  [RS485 breakout board](https://www.seeedstudio.com/RS485-Breakout-Board-for-XIAO-p-6306.html)
+  and a power supply for the motor.
 
-  A cheap, compact, powerful s3 board with built in 28v USB-PD.
+Motors: 57AIM series (RS485/Modbus or step/dir).
 
-- [OSSM Reference Board](https://github.com/KinkyMakers/OSSM-hardware) (ESP32, step/dir)
-  The original OSSM PCB with step/dir motor control and current-sensing homing.
+🆕 WiFi is available on the ESP32-S3 boards (`ossm-alt`, `waveshare`, `seeed-xiao`).
 
-- [Industrial ESP32-S3-RS485-CAN](https://www.waveshare.com/esp32-s3-rs485-can.htm) by WaveShare
+## Installing The Firmware
 
-- Seeed Studio's Xiao ESP32-S3
+Download the pre-built image for your ESP32-S3 board from
+[OSSM Firmware v2.2.7](https://github.com/kinkyGameIndustry/ossm/releases/tag/v2.2.7).
+The [web flashing guide](docs/web-flashing.md) shows how to upload it over USB and
+configure Wi-Fi from Android or iPhone.
 
-  You'll need:
-  - [XIAO ESP32-S3](https://www.seeedstudio.com/XIAO-ESP32S3-p-5627.html) MCU
-  - [RS384 Breakout board](https://www.seeedstudio.com/RS485-Breakout-Board-for-XIAO-p-6306.html) for the XIAO ESP32-S3
-  - A power supply for the motor
+**Coming from v2.0.0 or older?** Flash v2.2.7 once over USB. It brings a new partition table with
+two firmware slots, which only a USB flash can write. After that,
+[updates go over WiFi](docs/websocket-telemetry.md#firmware-updates).
 
-Motors:
+### Build and flash from source
 
-- 57AIM series motor (RS485/Modbus or step/dir)
+1. Set up the tools once, see [Set up your environment](#set-up-your-environment).
+2. To enable Wi-Fi, create a local `.env` file next to the `justfile` before building.
 
-## Installing firmware
+   ```sh
+   OSSM_WEBSOCKET=1                 # build in WiFi, the viewer and the WebSocket
+   # Optional: network credentials instead of Bluetooth setup
+   # OSSM_WIFI_SSID=MyNetwork
+   # OSSM_WIFI_PASSWORD=secret
+   # Optional: your own access key for apps (43 characters, see the docs)
+   # OSSM_WS_KEY=...
+   ```
 
-For a pre-built release image on a supported ESP32-S3 board, see [Install from your browser](#install-from-your-browser). To build from this branch or target the original ESP32 Reference Board, see [Set up your environment](#set-up-your-environment).
+   Leave the network credentials out to set up Wi-Fi over Bluetooth. Keep `.env` and any
+   firmware images built with private credentials out of public repositories.
+
+3. Connect the board over USB and run the following command with your board name.
+
+   ```sh
+   just flash ossm-alt        # build, flash and show the log
+   ```
+
+   `just build ossm-alt` only builds. `just flash ossm-alt sim` flashes a simulated motor, to
+   try things without the machine moving.
+
+## Using The Machine
+
+1. Switch the machine on. The LED is dim white while it starts, then blue (idle).
+2. Connect a remote, e.g. press *Connect* on the M5 remote.
+3. Set speed, depth and stroke, choose a pattern and press start. The first start **homes**
+   the machine (LED purple): it moves to find its zero point, then plays (LED green).
+4. Stop switches the motor off and sets the speed to 0, so the next start begins slowly. The
+   next start homes again.
+
+### Settings
+
+| Setting | Range | Meaning |
+|---|---|---|
+| Speed | 0–100 % | Of the machine's maximum speed |
+| Depth | 0–100 % | How far in the deepest point of each stroke is |
+| Stroke | 0–100 % | How long each stroke is. The shallowest point is depth − stroke |
+| Sensation | −100–100 % | Changes the pattern, see the table below. 0 is neutral |
+
+### Patterns
+
+| # | Pattern | What it does |
+|---|---|---|
+| 0 | Simple Stroke | Simple in and out. Sensation does nothing |
+| 1 | Deeper | Goes deeper with every stroke. Sensation: number of steps |
+| 2 | Half'n'Half | Alternates full and half strokes. Sensation: speed ratio |
+| 3 | Hammerjack | Jackhammer, but backwards. Sensation: number of steps |
+| 4 | Humanize | Makes each stroke a little different. Sensation: how much |
+| 5 | Insist | Pulls out less with every stroke. Sensation: number of steps |
+| 6 | Jackhammer | Moves progressively deeper. Sensation: number of steps |
+| 7 | Knot | Sensation: the position of the knot transition |
+| 8 | Pull | Stutters its way out. Sensation: number of steps |
+| 9 | Push | Stutters its way in. Sensation: number of steps |
+| 10 | Robo Stroke | Sensation: from smooth to robotic acceleration |
+| 11 | Stop'n'Go | Stops after a series of strokes. Sensation: the delay |
+| 12 | Stutter | Stutters in and out. Sensation: number of steps and jerk |
+| 13 | Teasing Pounding | Alternating strokes. Sensation: speed ratio of in and out |
+| 14 | Torque | Sensation limits output. Speed and acceleration scale with the available output. On RS485 a blocked stroke reverses early. |
+
+Try them without a machine in the [web simulator](https://web-tools.ossm.rs/simulator) or in the
+viewer's *Preview* tab.
+
+## 🆕 WiFi, Live Viewer And Apps
+
+Everything below needs a build with `OSSM_WEBSOCKET=1`. The full description, with every
+message, is in [docs/websocket-telemetry.md](docs/websocket-telemetry.md).
+
+### Getting The Machine On Your WiFi
+
+Choose one setup method. The firmware remembers the network in flash. Saved settings take
+precedence over credentials supplied at build time.
+
+| Method | How to connect |
+|---|---|
+| **[Pairing helper](docs/web-flashing.md#pair-after-flashing)** | Open the downloaded HTML file in Chrome or Edge. Use Bluetooth to set up Wi-Fi and pair Live, or read the pairing details over USB. |
+| **Improv via BLE** | With the machine stationary and Bluetooth available, select the OSSM in Home Assistant's **Improv via BLE** integration or another Improv client. Choose the network and submit its password. |
+| **M5 remote** | Configure the network on the [compatible remote](https://github.com/kinkyGameIndustry/OSSM-M5-Remote/tree/home-wifi-channel), select **WiFi** and press **Save**. The remote uses the router's channel for ESP-NOW. |
+| **Build settings** | Set `OSSM_WIFI_SSID` and `OSSM_WIFI_PASSWORD` in `.env` before flashing. |
+
+**Improv sends Wi-Fi credentials over an unencrypted Bluetooth link.** Use it in a trusted
+location. The M5 remote's OSSM service uses an encrypted BLE link. Improv configures Wi-Fi
+only and grants no motion control.
+
+After successful Bluetooth setup, the firmware waits at least five seconds and restarts
+once the settings are saved and the motor is off. This frees Bluetooth memory and reduces
+radio contention during live dragging. On a normal boot with working Wi-Fi, the OSSM can
+therefore disappear from Bluetooth discovery. Open [ossm.local](http://ossm.local/) instead.
+
+If no network is configured, Bluetooth is available for setup. If the saved network remains
+unreachable for 30 seconds, the OSSM enables Bluetooth and switches to direct ESP-NOW on
+channel 1. It retries the saved network every two minutes while stationary.
+
+### The Live Viewer
+
+1. On the same network, open [http://ossm.local/](http://ossm.local/). If the name does
+   not resolve, use the IP address shown by the remote or serial log.
+2. Use **Download pairing helper** to [pair over USB or Bluetooth](docs/web-flashing.md#pair-after-flashing),
+   scan the M5 remote's viewer QR code, or paste the private link or key.
+   **Live** shows the rod and the last ten seconds of motion. Expand the chart to see the
+   expected trajectory. **Preview** simulates a pattern locally. Switching to Preview leaves
+   any running motion on the machine active.
+3. Choose **Live → Unlock controls** and enter the six-digit
+   control code if needed. When stopped, choose **Settings → Change PIN** to set your own PIN.
+   Use **Start**, **Pause** or **Resume** and the separate
+   **Stop** button. Changes to the four sliders in Live apply to the machine.
+4. Open **Debug** for machine status, calibration and telemetry. The **Firmware** button
+   shows the installed version and opens [Wi-Fi updates](docs/websocket-telemetry.md#firmware-updates).
+
+**Missing buttons?** Check that the page says **Connected** and **Live** is selected.
+A connected viewer can be read-only. If another tab or Tip Control owns the session,
+release control there first. See [access and control codes](#security).
+
+### Move the rod with a mouse or finger
+
+**Dragging in Live moves the physical machine.** The first move after power-up or Stop can
+start homing. Check the travel path and settings before touching the drawing.
+
+1. With the controls unlocked, set speed, depth and stroke. Grab the **tip of the rod**
+   in the drawing and drag horizontally. On a touchscreen, press and slide the tip.
+2. The firmware replaces the current target as you drag. Depth sets the deepest point
+   and stroke sets how far back you can move. For example, 70% depth and 30% stroke
+   give a range of 40–70% of travel.
+3. Release to send the final target. The machine can finish moving to it and hold there.
+   **Pause** interrupts motion while keeping calibration. **Start** starts the selected
+   pattern. **Stop** disables the motor and the next start requires homing.
+
+<img src="docs/images/websocket-telemetry/6-phone.png" alt="Touch controls in Live" width="300">
+
+### Security
+
+| | |
+|---|---|
+| **Access key** | Every viewer and app needs the machine's access key. The machine makes it at its first start and keeps it. Without it the connection is refused |
+| **Encryption** | After a handshake that proves the key (the key itself is never sent), every message is encrypted and authenticated (ChaCha20-Poly1305) |
+| **Control code** | Only one WebSocket client can control the machine at a time. If it disconnects or stays silent for two seconds, the firmware pauses motion and releases control. |
+
+The serial startup log prints **WebSocket access key** and **Control code**. A compatible M5
+remote can also include both in its viewer QR code. From v2.2.0 both stay the same across
+restarts and firmware updates, so you read them once, for example in the
+[web flasher's console](docs/web-flashing.md#read-the-access-key-and-control-code). An app in
+control can change the code.
+
+Keep the QR code, logs and keys private. The viewer remembers the accepted key. When
+entering a PIN you can choose to remember it too. Existing M5 links with a PIN still
+enable automatic control on reload. Use **Settings → Forget pairing** to clear
+this browser's credentials. Use a trusted local network because the viewer loads over HTTP.
+See [security and credential handling](docs/websocket-telemetry.md#security).
+
+### Building Apps
+
+Connect to `ws://ossm.local/ws`, do the handshake, and you receive:
+
+| Message | When | Contents |
+|---|---|---|
+| `hello` | Once | Machine range, maximum speed and acceleration, all patterns |
+| `motion` | 100 times per second | Position, velocity, acceleration, target, torque |
+| `state` | On change, at least every second | Pattern, speed, depth, stroke, sensation, engine state |
+| `status` | On change, at least every second | Motor, calibration, faults, torque, uptime, clients, who controls |
+
+After authentication, send `play`, `pause`, `resume`, `stop` or `set`. If `hello.manual` is
+true, `{"type":"move","position":0.42}` requests 42% of travel within the active range.
+See the [command reference](docs/websocket-telemetry.md#messages-from-the-client) for
+manual acceleration, heartbeat and authentication details.
+
+Ready-made code: [`ossm-secure.js`](ossm/crates/web-telemetry/assets/ossm-secure.js)
+(JavaScript, no dependencies), [`scripts/ossm_secure.py`](scripts/ossm_secure.py) (Python) and
+[`secure.rs`](ossm/crates/web-telemetry/src/secure.rs) (Rust). A complete example app:
+
+```sh
+python3 scripts/ossm-client.py ws://ossm.local/ws --key <access key>
+```
+
+No machine at hand? `just telemetry-mock` serves the viewer and a simulated machine on
+http://localhost:8080/, with the same protocol and encryption.
 
 ## Status LED colors
 
@@ -197,9 +277,26 @@ Blinking red (green on WaveShare) LED repeats a group of blinks separated by a l
 
 | Blinks | Meaning |
 | --- | --- |
-| 1 | The motor did not respond during startup. Check motor power and wiring, then restart. |
+| 1 | The motor did not respond during startup or operation. Check motor power and wiring, then restart. |
 | 2 | The motor was configured for this firmware. Power cycle the motor and the board. |
 | 3 | The board could not set up its hardware. Check that the firmware matches the board, then restart. |
+| 4 | Torque tracking fault. The controller requested motor shutdown. Check for an obstruction or failed drive communication before restarting. |
+
+🆕 With WiFi (the `websocket` feature), the RGB LED also shows the network. The machine's color
+always stays the main color: the WiFi and setup hints are short blips that only appear while the
+machine stands still (blue, green when ready, yellow), never while it homes, stops or moves, and
+never in red. Without WiFi in the build, the LED behaves exactly as above.
+
+| Pattern | Meaning |
+| --- | --- |
+| One cyan blip every second | Joining the home WiFi. |
+| Steady cyan for one second | Just joined the home WiFi; after that only the machine's color shows. |
+| Two cyan blips every three seconds | The home WiFi could not be joined within 30 seconds: direct mode while waiting to retry. |
+| One white blip every two seconds | A remote may send WiFi settings now (while stationary during the first two minutes or while home Wi-Fi is unavailable). WiFi blips take precedence. |
+| Slowly breathing (dimming and brightening) | An app or the viewer is in control and can move the machine. Shown in every state, in the state's own color. |
+
+Too bright? Build with `OSSM_LED_BRIGHTNESS` set from 1 to 255 (default 255), e.g. in `.env`:
+`OSSM_LED_BRIGHTNESS=40`. It dims every color, including fault red.
 
 On boards with a single-color user LED, such as the Seeed XIAO ESP32S3, the LED stays off during normal operation. It blinks the same codes, and stays on steadily after an error.
 
@@ -207,17 +304,20 @@ On boards with a single-color user LED, such as the Seeed XIAO ESP32S3, the LED 
 
 While every precaution has been taken to make this software as safe as possible, the authors and contributors accept no responsibility or liability for any damage, injury, or harm that may result from the use or misuse of this software. This software is provided "as is", without warranty of any kind, express or implied. Use at your own risk.
 
-## Features
+## Why
 
-- Smooth, jerk-limited motion profiles for safe predictable operation
-- Hardware homing with automatic position reset
-- Configurable motion limits (velocity, acceleration, jerk) per machine
-- Position clamping to prevent over-travel beyond mechanical bounds
-- Pattern engine with live user input (depth, stroke, velocity, sensation)
-- 6 built-in patterns: Simple, Deeper, Half'n'Half, Stop'n'Go, Teasing Pounding, and Torque
-- Extensible - add custom patterns, motors, or boards by implementing a trait
+While the original OSSM firmware does the job, rebuilding in Rust gives us a stronger foundation to grow from:
 
-### Under the hood
+- **Safety** - Rust's type system and ownership model catch entire classes of bugs at compile time. For a project like this, that matters.
+- **Modularity** - The codebase is split into small, focused crates (core library, motor drivers, board support, features) that can be developed and tested independently.
+- **Testability** - Trait-based abstractions mean the motion controller, patterns, and drivers can all be tested without real hardware.
+- **Portability** - The core library is `no_std` and platform-agnostic. It can target ESP32, other microcontrollers, or even compile to WebAssembly for simulation and tooling in the browser.
+- **Telemetry** - Using RS485 for motor communication lets us read back real-time data like position, current draw, voltage, and temperature. This telemetry opens the door to smarter safety checks — detecting stalls, overcurrent, or overheating before they become a problem.
+
+Together, these make the project easier to understand, safer to modify, and more welcoming to contributions from everyone - whether you're writing a new pattern, adding a motor driver, or building a web-based remote.
+
+
+### Under The Hood
 
 - Real-time motion control on a high-priority interrupt executor with fixed time-step updates
 - Jerk-limited trajectory planning powered by Ruckig (S-curve acceleration profiles)
@@ -225,6 +325,8 @@ While every precaution has been taken to make this software as safe as possible,
 - Motion state machine with safe transitions (Disabled → Enabled → Ready → Moving)
 - Trait-based hardware abstraction for motors and boards
 - Optional motor telemetry (position, speed, current, voltage, temperature)
+- 🆕 Optional WiFi: HTTP + WebSocket server with a live viewer, encrypted sessions, mDNS (`ossm.local`) and WiFi provisioning over Bluetooth ([docs](docs/websocket-telemetry.md))
+- 🆕 Homing progress (`ossm::homing`) and motion samples for telemetry, published by the motion controller
 - Fully async, lock-free architecture built on Embassy channels and signals
 - no_std compatible - runs on bare-metal embedded targets like ESP32 and ESP32-S3
 

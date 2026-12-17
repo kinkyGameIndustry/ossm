@@ -5,12 +5,14 @@ use core::sync::atomic::{AtomicU8, Ordering};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Fault {
-    /// The motor did not respond during setup.
+    /// The motor did not respond during setup or operation.
     MotorUnresponsive = 1,
     /// The motor accepted new settings that apply only after a power cycle.
     MotorPowerCycle = 2,
     /// Board hardware, such as a UART, could not be set up.
     BoardSetup = 3,
+    /// A blocked drive or unreliable position feedback.
+    Tracking = 4,
 }
 
 static RAISED: AtomicU8 = AtomicU8::new(0);
@@ -35,6 +37,7 @@ pub fn raised() -> Option<Fault> {
         1 => Some(Fault::MotorUnresponsive),
         2 => Some(Fault::MotorPowerCycle),
         3 => Some(Fault::BoardSetup),
+        4 => Some(Fault::Tracking),
         _ => None,
     }
 }

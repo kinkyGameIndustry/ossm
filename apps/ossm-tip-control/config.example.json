@@ -1,0 +1,147 @@
+{
+  "ossm": {
+    "url": "ws://ossm.local/ws",
+    "key": "",
+    "code": "",
+    "reverseDepth": false
+  },
+  "limits": {
+    "maxSpeed": 0.5,
+    "maxDepth": 0.8,
+    "minDepth": 0.1,
+    "maxStroke": 0.8,
+    "speedRampPerSecond": 0.15,
+    "depthRampPerSecond": 0.1,
+    "strokeRampPerSecond": 0.1
+  },
+  "idle": null,
+  "tipMenu": [
+    {
+      "name": "Zacht",
+      "min": 10,
+      "max": 24,
+      "pattern": "Simple Stroke",
+      "speed": 0.2,
+      "depth": 0.5,
+      "stroke": 0.4,
+      "seconds": 20,
+      "mode": "stack",
+      "type": "action"
+    },
+    {
+      "name": "Teasing",
+      "min": 25,
+      "max": 49,
+      "pattern": "Teasing Pounding",
+      "speed": 0.3,
+      "depth": 0.6,
+      "stroke": 0.5,
+      "sensation": 0.3,
+      "seconds": 30,
+      "mode": "queue",
+      "type": "action"
+    },
+    {
+      "name": "Dieper",
+      "min": 50,
+      "max": 99,
+      "pattern": "Deeper",
+      "speed": 0.35,
+      "depth": 0.7,
+      "stroke": 0.6,
+      "seconds": 45,
+      "mode": "queue",
+      "type": "action"
+    },
+    {
+      "name": "Stop'n'Go",
+      "min": 100,
+      "max": 199,
+      "pattern": "Stop'n'Go",
+      "speed": 0.4,
+      "depth": 0.7,
+      "stroke": 0.6,
+      "seconds": 60,
+      "mode": "queue",
+      "type": "action"
+    },
+    {
+      "name": "Vol gas",
+      "min": 200,
+      "max": 299,
+      "pattern": "Simple Stroke",
+      "speed": 0.5,
+      "depth": 0.8,
+      "stroke": 0.7,
+      "seconds": 60,
+      "mode": "replace",
+      "type": "action"
+    },
+    {
+      "type": "control",
+      "name": "Controle (3 min)",
+      "min": 300,
+      "max": 100000,
+      "seconds": 180,
+      "mode": "queue"
+    }
+  ],
+  "goals": [
+    {
+      "name": "Eerste goal",
+      "tokens": 500,
+      "action": {
+        "name": "Goal: Knot",
+        "pattern": "Knot",
+        "speed": 0.35,
+        "depth": 0.7,
+        "stroke": 0.5,
+        "seconds": 60
+      }
+    },
+    {
+      "name": "Tweede goal",
+      "tokens": 1000
+    }
+  ],
+  "maxQueue": 25,
+  "sites": {
+    "chaturbate": {
+      "tokenValue": 1
+    },
+    "stripchat": {
+      "tokenValue": 1
+    },
+    "test": {
+      "tokenValue": 1
+    }
+  },
+  "sources": {
+    "chaturbate": {
+      "enabled": false,
+      "url": "https://eventsapi.chaturbate.com/events/USERNAME/TOKEN/"
+    }
+  },
+  "server": {
+    "host": "127.0.0.1",
+    "port": 4747,
+    "remoteHost": "127.0.0.1",
+    "remotePort": 4849,
+    "token": ""
+  },
+  "remoteControl": {
+    "approval": "manual",
+    "allow": "patterns",
+    "manual": false,
+    "patterns": [],
+    "maxSpeed": 0.35,
+    "maxDepth": 0.7,
+    "maxStroke": 0.6,
+    "speed": 0.25,
+    "depth": 0.5,
+    "stroke": 0.4,
+    "linkValidMinutes": 15,
+    "waitSeconds": 60,
+    "publicUrl": "http://127.0.0.1:4849"
+  }
+}

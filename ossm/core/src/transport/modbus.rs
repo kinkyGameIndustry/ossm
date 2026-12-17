@@ -30,6 +30,16 @@ pub trait ModbusTransport {
         count: u16,
     ) -> Result<Vec<u16, 8>, Self::Error>;
 
+    /// A time-sensitive position read paired with the next position command.
+    /// Transports without RTU frame scheduling can use a normal register read.
+    async fn read_feedback_pair(
+        &mut self,
+        device_addr: u8,
+        register: u16,
+    ) -> Result<Vec<u16, 8>, Self::Error> {
+        self.read_holding(device_addr, register, 2).await
+    }
+
     /// Send a raw frame and read the response.
     ///
     /// Used for vendor-specific function codes (e.g. the 57AIM's 0x7B

@@ -7,8 +7,8 @@ use embassy_sync::watch::Watch;
 pub struct PatternState {
     /// Maximum depth as a fraction of the machine range (0.0–1.0).
     pub depth: f64,
-    /// Stroke as a fraction of depth (0.0–1.0).
-    /// Shallowest point = `depth * (1.0 - stroke)`.
+    /// Stroke length as a fraction of the machine range (0.0–1.0), limited
+    /// to `depth`. Shallowest point = `depth - stroke` (see `pattern.rs`).
     pub stroke: f64,
     /// Speed as a fraction of max velocity (0.0–1.0).
     pub speed: f64,
@@ -25,15 +25,22 @@ impl PatternState {
     };
 
     /// Apply one update, clamped to its range.
-    pub fn apply(&mut self, update: PatternUpdate) {
+    pub fn apply(&mut self, update: PatternUpdate) -> Result<(), InvalidUpdate> {
+        if !update.value().is_finite() {
+            return Err(InvalidUpdate);
+        }
         match update {
             PatternUpdate::Speed(value) => self.speed = value.clamp(0.0, 1.0),
             PatternUpdate::Stroke(value) => self.stroke = value.clamp(0.0, 1.0),
             PatternUpdate::Depth(value) => self.depth = value.clamp(0.0, 1.0),
             PatternUpdate::Sensation(value) => self.sensation = value.clamp(-1.0, 1.0),
         }
+        Ok(())
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidUpdate;
 
 impl Default for PatternState {
     fn default() -> Self {
@@ -54,6 +61,17 @@ pub enum PatternUpdate {
     Sensation(f64),
 }
 
+impl PatternUpdate {
+    fn value(self) -> f64 {
+        match self {
+            Self::Speed(value)
+            | Self::Stroke(value)
+            | Self::Depth(value)
+            | Self::Sensation(value) => value,
+        }
+    }
+}
+
 /// A change to playback. Unlike updates to the state, every event
 /// counts, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +81,11 @@ pub enum PatternEvent {
     Resume,
     Stop,
     Home,
+    /// Follow the manual target (see [`PatternSender::move_to`](crate::PatternSender::move_to)).
+    Manual,
 }
 
 pub type SharedPatternState = Watch<CriticalSectionRawMutex, PatternState, 1>;
+
+/// Where manual control wants the machine, as a fraction of its range.
+pub type SharedManualTarget = Watch<CriticalSectionRawMutex, f64, 1>;
