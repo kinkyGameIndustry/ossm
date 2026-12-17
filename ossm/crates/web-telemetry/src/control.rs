@@ -113,7 +113,8 @@ pub enum Command<'a> {
     Move(f64),
     /// Change the control code (6 digits)
     SetCode(&'a str),
-    Tracking(ossm::tracking::Settings),
+    /// Torque settings, any of them (see [`tracking_update`])
+    Tracking(ossm::tracking::Update),
     /// Announce a firmware image (see [`crate::update`]): its size in bytes
     /// and its SHA-256
     Update { size: u32, sha256: [u8; 32] },
@@ -135,20 +136,7 @@ pub fn parse(text: &str) -> Option<Command<'_>> {
         "pause" => Some(Command::Pause),
         "resume" => Some(Command::Resume),
         "stop" => Some(Command::Stop),
-        "tracking" => {
-            let integer = |name| {
-                let value = number_field(text, name)?;
-                (value == value as u16 as f64).then_some(value as u16)
-            };
-            let settings = ossm::tracking::Settings {
-                output_pct: integer("output")?,
-                speed_mm_s: integer("speed")?,
-                acceleration_mm_s2: integer("accel")?,
-                error_mm: integer("error")?,
-                stall_ms: integer("stall")?,
-            };
-            settings.valid().then_some(Command::Tracking(settings))
-        }
+        "tracking" => tracking_update(text).map(Command::Tracking),
         "update" => {
             let size = number_field(text, "size")?;
             let sha256 = crate::update::parse_hex::<32>(string_field(text, "sha256")?)?;
@@ -172,6 +160,48 @@ pub fn parse(text: &str) -> Option<Command<'_>> {
         }
         _ => None,
     }
+}
+
+/// The Torque settings in a `tracking` message. Each field is optional, but
+/// at least one is needed; a field that is present must be valid. Older
+/// clients send `speed` (now `rspeed`) and `stall` (now `detect`).
+fn tracking_update(text: &str) -> Option<ossm::tracking::Update> {
+    use ossm::tracking::{After, RetryForce, Update};
+    // Absent: Ok(None). Present but not a whole number in range: Err.
+    let integer = |name, min: u16, max: u16| -> Result<Option<u16>, ()> {
+        if raw_field(text, name).is_none() {
+            return Ok(None);
+        }
+        let value = number_field(text, name).ok_or(())?;
+        let whole = value == value as u16 as f64 && (f64::from(min)..=f64::from(max)).contains(&value);
+        if whole { Ok(Some(value as u16)) } else { Err(()) }
+    };
+    fn choice<T>(text: &str, name: &str, parse: fn(&str) -> Option<T>) -> Result<Option<T>, ()> {
+        if raw_field(text, name).is_none() {
+            return Ok(None);
+        }
+        string_field(text, name).and_then(parse).map(Some).ok_or(())
+    }
+    let either = |new: Option<u16>, old: Option<u16>| new.or(old);
+    let hold_ms = integer("hold", 0, 5000).ok()?;
+    if hold_ms.is_some_and(|ms| ms % 100 != 0) {
+        return None;
+    }
+    let update = Update {
+        output_pct: integer("output", 5, 100).ok()?,
+        acceleration_mm_s2: integer("accel", 50, 300).ok()?,
+        error_mm: integer("error", 2, 10).ok()?,
+        give_mm: integer("give", 0, 40).ok()?,
+        hold_ms,
+        attempts: integer("attempts", 1, u16::from(ossm::tracking::KEEP_TRYING)).ok()?.map(|n| n as u8),
+        give_speed_mm_s: integer("gspeed", 10, 120).ok()?,
+        retry_speed_mm_s: either(integer("rspeed", 5, 60).ok()?, integer("speed", 5, 60).ok()?),
+        retry_force: choice(text, "rforce", RetryForce::parse).ok()?,
+        after: choice(text, "after", After::parse).ok()?,
+        creep_mm: integer("creep", 0, 10).ok()?,
+        detect_ms: either(integer("detect", 100, 1000).ok()?, integer("stall", 100, 1000).ok()?),
+    };
+    (!update.is_empty()).then_some(update)
 }
 
 /// The raw value after `"key":`
@@ -211,11 +241,70 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_tracking_limits_as_a_single_validated_set() {
+    fn parses_the_old_five_tracking_limits() {
+        use ossm::tracking::Update;
         let config = r#"{"type":"tracking","output":100,"speed":20,"accel":100,"error":6,"stall":500}"#;
-        assert_eq!(parse(config), Some(Command::Tracking(ossm::tracking::Settings::DEFAULT)));
+        assert_eq!(
+            parse(config),
+            Some(Command::Tracking(Update {
+                output_pct: Some(100),
+                retry_speed_mm_s: Some(20),
+                acceleration_mm_s2: Some(100),
+                error_mm: Some(6),
+                detect_ms: Some(500),
+                ..Update::default()
+            }))
+        );
         for (old, bad) in [(":100,", ":101,"), (":20,", ":0,"), (":6,", ":2.5,"), (":500}", ":5000}")] {
             assert_eq!(parse(&config.replacen(old, bad, 1)), None);
+        }
+    }
+
+    #[test]
+    fn parses_resistance_settings() {
+        use ossm::tracking::{After, RetryForce, Settings, Update};
+        let all = r#"{"type":"tracking","give":25,"hold":2000,"attempts":2,"gspeed":40,"rspeed":15,"rforce":"softer","after":"reverse","creep":0,"detect":350,"output":80,"accel":150,"error":4}"#;
+        let Some(Command::Tracking(update)) = parse(all) else { panic!() };
+        let soft = update.apply(Settings::DEFAULT);
+        assert_eq!(soft, Settings {
+            give_mm: 25,
+            hold_ms: 2000,
+            attempts: 2,
+            give_speed_mm_s: 40,
+            retry_speed_mm_s: 15,
+            retry_force: RetryForce::Softer,
+            after: After::Reverse,
+            creep_mm: 0,
+            detect_ms: 350,
+            output_pct: 80,
+            acceleration_mm_s2: 150,
+            error_mm: 4,
+        });
+        assert!(soft.valid());
+        assert_eq!(
+            parse(r#"{"type":"tracking","after":"pause"}"#),
+            Some(Command::Tracking(Update { after: Some(After::Pause), ..Update::default() }))
+        );
+        // The new name wins over the old one
+        let Some(Command::Tracking(update)) = parse(r#"{"type":"tracking","rspeed":50,"speed":20}"#) else { panic!() };
+        assert_eq!(update.retry_speed_mm_s, Some(50));
+        for bad in [
+            r#"{"type":"tracking"}"#,
+            r#"{"type":"tracking","give":41}"#,
+            r#"{"type":"tracking","give":-1}"#,
+            r#"{"type":"tracking","hold":150}"#,
+            r#"{"type":"tracking","hold":5100}"#,
+            r#"{"type":"tracking","attempts":7}"#,
+            r#"{"type":"tracking","attempts":0}"#,
+            r#"{"type":"tracking","gspeed":9}"#,
+            r#"{"type":"tracking","rspeed":61}"#,
+            r#"{"type":"tracking","rforce":"harder"}"#,
+            r#"{"type":"tracking","after":3}"#,
+            r#"{"type":"tracking","creep":11}"#,
+            r#"{"type":"tracking","detect":50}"#,
+            r#"{"type":"tracking","give":12,"detect":"fast"}"#,
+        ] {
+            assert_eq!(parse(bad), None, "{bad}");
         }
     }
 

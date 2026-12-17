@@ -213,16 +213,35 @@ impl PatternRunner {
                     // While paused the pattern is not polled, so it issues no
                     // moves, whether or not the motor was mid-move.
                     let mut paused = false;
+                    if torque {
+                        ossm::tracking::clear_pause_request();
+                    }
 
                     loop {
                         let result = if paused {
-                            Either::Second(next_event(engine).await)
+                            Either3::Second(next_event(engine).await)
+                        } else if torque {
+                            // Torque can pause itself after its last attempt
+                            // against resistance (the motor is paused already)
+                            select::select3(
+                                pattern_fut.as_mut(),
+                                next_event(engine),
+                                ossm::tracking::pause_requested(),
+                            )
+                            .await
                         } else {
-                            select::select(pattern_fut.as_mut(), next_event(engine)).await
+                            match select::select(pattern_fut.as_mut(), next_event(engine)).await {
+                                Either::First(result) => Either3::First(result),
+                                Either::Second(event) => Either3::Second(event),
+                            }
                         };
 
                         match result {
-                            Either::First(_result) => {
+                            Either3::Third(()) => {
+                                paused = true;
+                                store_and_publish(engine, EnginePhase::Paused(idx));
+                            }
+                            Either3::First(_result) => {
                                 if matches!(state, RunnerState::Playing(_)) {
                                     state = RunnerState::Idle;
                                     store_and_publish(engine, EnginePhase::Idle);
@@ -232,7 +251,7 @@ impl PatternRunner {
                             // Finish Torque before changing modes, even for None (which
                             // never sends a move). Never resume a paused Torque target
                             // or transfer an active recovery to the next mode.
-                            Either::Second(event) if torque && (matches!(event, PatternEvent::Manual)
+                            Either3::Second(event) if torque && (matches!(event, PatternEvent::Manual)
                                 || matches!(event, PatternEvent::Play(next) if next < N && next != idx)) => {
                                 let next = match event {
                                     PatternEvent::Play(next) => RunnerState::Playing(next),
@@ -246,7 +265,7 @@ impl PatternRunner {
                                 }
                                 break;
                             }
-                            Either::Second(event) => match event {
+                            Either3::Second(event) => match event {
                                 PatternEvent::Pause if !paused => {
                                     if !pause_motion(motion).await {
                                         log::error!("Pause failed, stopping engine");

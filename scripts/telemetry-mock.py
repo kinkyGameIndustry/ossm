@@ -41,7 +41,17 @@ FILES = {
 }
 
 MIN_POS, MAX_POS, MAX_VEL, MAX_ACC, RATE_HZ = 10.0, 190.0, 600.0, 30000.0, 100
-TRACKING = {"output": 100, "speed": 20, "accel": 100, "error": 6, "stall": 500}
+# Torque settings (ossm::tracking::Settings), the "Balanced" profile by default
+TRACKING = {"output": 100, "accel": 100, "error": 6, "give": 12, "hold": 1000, "attempts": 3,
+            "gspeed": 60, "rspeed": 25, "rforce": "same", "after": "shorter", "creep": 0, "detect": 300}
+TRACKING_BOUNDS = {"output": (5, 100), "accel": (50, 300), "error": (2, 10), "give": (0, 40),
+                   "hold": (0, 5000), "attempts": (1, 6), "gspeed": (10, 120), "rspeed": (5, 60),
+                   "creep": (0, 10), "detect": (100, 1000)}
+TRACKING_CHOICES = {"rforce": ("softer", "same", "build"), "after": ("shorter", "reverse", "pause")}
+# Names older clients use
+TRACKING_ALIASES = {"speed": "rspeed", "stall": "detect"}
+# When Torque started playing, for the simulated resistance (see `resistance`)
+TORQUE = {"since": None}
 STATE = {"engine": "playing", "pattern": 0, "depth": 0.8, "stroke": 0.6, "speed": 0.4, "sensation": 0.0}
 # Unlocks control, like the code the machine makes at first start (`--code`)
 CONTROL_CODE = "123456"
@@ -125,14 +135,10 @@ def handle_message(text: str, session: dict) -> list:
     if CONTROLLER != session["id"]:
         return [{"type": "error", "message": "not in control"}]
     if kind == "tracking":
-        bounds = {"output": (5, 100), "speed": (5, 40), "accel": (50, 300),
-                  "error": (2, 10), "stall": (250, 1000)}
-        ok = STATE["engine"] == "idle" and all(
-            isinstance(m.get(k), int) and low <= m[k] <= high
-            for k, (low, high) in bounds.items())
-        if ok:
-            TRACKING.update({k: m[k] for k in bounds})
-        return [{"type": "tracking", "ok": ok}]
+        update = tracking_update(m)
+        if update:
+            TRACKING.update(update)
+        return [{"type": "tracking", "ok": bool(update)}]
     if kind == "code":
         if FIXED_CODE:
             return [{"type": "code", "ok": False, "reason": "fixed"}]
@@ -162,6 +168,56 @@ def handle_message(text: str, session: dict) -> list:
     else:
         return [{"type": "error", "message": "unknown message"}]
     return []
+
+
+def tracking_update(m: dict):
+    """Like control.rs: any of the settings, each valid, at least one. Applies live."""
+    update = {}
+    for old, new in TRACKING_ALIASES.items():
+        if old in m and new not in m:
+            m = {**m, new: m[old]}
+    for key, (low, high) in TRACKING_BOUNDS.items():
+        if key in m:
+            value = m[key]
+            if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+                return None
+            if key == "hold" and value % 100:
+                return None
+            update[key] = value
+    for key, choices in TRACKING_CHOICES.items():
+        if key in m:
+            if m[key] not in choices:
+                return None
+            update[key] = m[key]
+    return update or None
+
+
+def torque_playing() -> bool:
+    names = [p["name"] for p in patterns()]
+    return STATE["engine"] == "playing" and names[STATE["pattern"]] == "Torque"
+
+
+def resistance() -> dict:
+    """A scripted resistance event while Torque plays: push, then give way, hold and retry
+    for each attempt, then what `after` says. Only the reported phase is simulated."""
+    if not torque_playing():
+        TORQUE["since"] = None
+        return {"phase": "push", "attempt": 0, "limit": None}
+    now = time.monotonic()
+    if TORQUE["since"] is None:
+        TORQUE["since"] = now
+    t = now - TORQUE["since"]
+    attempts = min(TRACKING["attempts"], 3)
+    steps = [("push", 0, 2.0)]
+    for attempt in range(1, attempts + 1):
+        steps += [("give", attempt - 1, 0.8), ("hold", attempt - 1, TRACKING["hold"] / 1000),
+                  ("retry", attempt, 1.2)]
+    for phase, attempt, duration in steps:
+        if t < duration:
+            return {"phase": phase, "attempt": attempt, "limit": None}
+        t -= duration
+    shorter = TRACKING["after"] == "shorter"
+    return {"phase": "push", "attempt": 0, "limit": MIN_POS + 0.55 * (MAX_POS - MIN_POS) if shorter else None}
 
 
 def stop_machine() -> None:
@@ -287,7 +343,8 @@ async def stream(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> 
                 # Like the firmware: no pattern while the engine is idle
                 active = STATE["engine"] in ("playing", "paused", "homing")
                 state = {**STATE, "pattern": STATE["pattern"] if active else None}
-                send({"type": "state", "tracking": TRACKING, **state})
+                tracking = {**TRACKING, "speed": TRACKING["rspeed"], "stall": TRACKING["detect"], **resistance()}
+                send({"type": "state", "tracking": tracking, **state})
             if STATE["engine"] == "playing":
                 PHASE += 2 * math.pi * (0.2 + 1.2 * STATE["speed"]) / RATE_HZ / max(1, CLIENTS)
             send({**motion(time.monotonic() - START), "torque": 1.0})

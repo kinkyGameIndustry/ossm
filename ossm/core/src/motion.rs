@@ -2,7 +2,7 @@ use num_traits::float::Float;
 use rsruckig::prelude::*;
 
 use crate::background;
-use crate::tracking::{self, Feedback, Recovery, Step};
+use crate::tracking::{self, Cycle, Feedback, Limit, Phase, Reaction, Recovery, Step};
 use crate::command::{Cancelled, MotionCommand, StateCommand, StateResponse};
 use crate::state::MotionPhase;
 use crate::{Board, MotionLimits, MotionChannels};
@@ -70,6 +70,9 @@ struct MotionTarget {
     explicit_acceleration: bool,
     /// Torque limit as a fraction (0.0–1.0). `None` uses the motor default.
     torque: Option<f64>,
+    /// The position asked for, before a shortened Torque stroke turned it
+    /// earlier (mm).
+    requested: f64,
 }
 
 impl MotionTarget {
@@ -125,9 +128,14 @@ pub struct MotionController<'a, B: Board> {
     /// Torque limit last written to the board. Writing it costs a Modbus
     /// round trip, so it is only written when it changes.
     applied_torque: Option<f64>,
-    limits_config: tracking::Settings,
     feedback: Option<Feedback>,
     recovery: Option<Recovery>,
+    /// Torque's handling of resistance, see `tracking`.
+    cycle: Option<Cycle>,
+    /// A shortened Torque stroke after the last attempt.
+    limit: Option<Limit>,
+    /// Where the current Torque stroke started (mm).
+    stroke_origin: f64,
     // Direction of a shortened Torque stroke until the opposite move
     // demonstrates that the mechanism can still travel freely.
     blocked_direction: Option<f64>,
@@ -198,9 +206,11 @@ impl<'a, B: Board> MotionController<'a, B> {
             plan_report_at: 0,
             last_update_us: 0,
             applied_torque: None,
-            limits_config: tracking::Settings::DEFAULT,
             feedback: None,
             recovery: None,
+            cycle: None,
+            limit: None,
+            stroke_origin: commanded_mm,
             blocked_direction: None,
             disable_pending: false,
             following: false,
@@ -248,14 +258,15 @@ impl<'a, B: Board> MotionController<'a, B> {
         }
 
         if let Ok(cmd) = self.channels.move_cmd.try_receive() {
-            if self.recovery.is_some() {
+            if self.suspended() {
                 self.update_recovery(cmd).await;
             } else {
                 self.process_move_command(cmd).await;
             }
         }
 
-        if self.recovery.is_some() { self.publish_state(); }
+        if self.suspended() { self.publish_state(); }
+        self.publish_tracking();
         self.publish_sample();
         self.report_plans();
         self.updates += 1;
@@ -272,8 +283,18 @@ impl<'a, B: Board> MotionController<'a, B> {
         if matches!(cmd, StateCommand::EndTorque | StateCommand::Disable) {
             let _ = self.channels.move_cmd.try_receive();
         }
-        if (self.recovery.is_some() || self.blocked_direction.is_some()) && matches!(cmd,
-            StateCommand::Pause | StateCommand::EndTorque | StateCommand::Disable | StateCommand::Home
+        // Pausing during resistance handling holds where the rod is: Resume
+        // continues the pattern.
+        if (self.suspended() || self.blocked_direction.is_some())
+            && matches!(cmd, StateCommand::Pause)
+            && self.state == MotionState::Moving
+        {
+            let result = self.pause_in_place().await;
+            self.respond(if result.is_ok() { StateResponse::Completed } else { StateResponse::Fault });
+            return result;
+        }
+        if (self.suspended() || self.blocked_direction.is_some()) && matches!(cmd,
+            StateCommand::EndTorque | StateCommand::Disable | StateCommand::Home
         ) {
             self.channels.move_resp.signal(Err(Cancelled));
             self.disable().await;
@@ -283,7 +304,6 @@ impl<'a, B: Board> MotionController<'a, B> {
         match (&self.state, cmd) {
             (MotionState::Disabled, StateCommand::Enable) => match self.board.enable().await {
                 Ok(()) => {
-                    self.limits_config = tracking::settings();
                     self.transition(MotionState::Enabled);
                     self.respond(StateResponse::Completed);
                 }
@@ -376,6 +396,7 @@ impl<'a, B: Board> MotionController<'a, B> {
                     self.stop_torque().await;
                     return;
                 }
+                self.stroke_origin = self.commanded_mm;
                 self.set_motion_target(cmd);
                 self.apply_torque().await;
                 if self.applied_torque.is_some() { self.transition(MotionState::Moving); }
@@ -428,24 +449,45 @@ impl<'a, B: Board> MotionController<'a, B> {
         self.disable().await;
     }
 
+    /// A new target (e.g. a Sensation or depth change) while the trajectory is
+    /// suspended for recovery or resistance handling.
     async fn update_recovery(&mut self, cmd: MotionCommand) {
         let target = self.make_target(cmd);
-        if target.torque.is_none() {
+        if target.torque.is_none() || target.velocity < 1.0 {
             self.stop_torque().await;
             return;
         }
-        let Some(recovery) = self.recovery.as_mut() else { return };
-        let remaining = target.position - recovery.command;
-        if target.velocity < 1.0 || remaining * (recovery.goal - recovery.command) < 0.0 {
-            self.stop_torque().await;
-            return;
+        match self.cycle.map(|c| c.phase) {
+            // Moving away from the obstacle or holding: only the direction of
+            // the blocked stroke matters, and the speed of giving way stays.
+            Some(Phase::Give | Phase::Hold) => {
+                let cycle = self.cycle.as_ref().expect("cycle");
+                if (target.position - cycle.blocked_mm) * cycle.dir < 0.0 {
+                    self.stop_torque().await;
+                    return;
+                }
+                if let Some(recovery) = self.recovery.as_mut() {
+                    recovery.acceleration = recovery.acceleration.min(target.acceleration);
+                }
+            }
+            _ => {
+                let Some(recovery) = self.recovery.as_mut() else { return };
+                let remaining = target.position - recovery.command;
+                if remaining * (recovery.goal - recovery.command) < 0.0 {
+                    self.stop_torque().await;
+                    return;
+                }
+                // A live adjustment can reduce the demand immediately, never increase
+                // output or speed to overcome resistance.
+                recovery.max_speed = recovery.max_speed.min(target.velocity);
+                recovery.acceleration = recovery.acceleration.min(target.acceleration);
+                if remaining.abs() < (recovery.goal - recovery.command).abs() {
+                    recovery.goal = target.position;
+                }
+            }
         }
-        // A live adjustment can reduce the demand immediately, never increase
-        // output or speed to overcome resistance.
-        recovery.max_speed = recovery.max_speed.min(target.velocity);
-        recovery.acceleration = recovery.acceleration.min(target.acceleration);
-        if remaining.abs() < (recovery.goal - recovery.command).abs() {
-            recovery.goal = target.position;
+        if let (Some(cycle), Some(force)) = (self.cycle.as_mut(), target.torque) {
+            cycle.force = cycle.force.min(force);
         }
         self.target = Some(target);
         self.apply_torque().await;
@@ -471,13 +513,14 @@ impl<'a, B: Board> MotionController<'a, B> {
         let sample_current = paused && self.updates % 20 == 0
             && self.channels.state_cmd.is_empty() && self.channels.move_cmd.is_empty();
         let Some((actual, amps)) = self.board.feedback(sample_current).await? else {
-            if self.recovery.is_some() || self.blocked_direction.is_some() {
+            if self.suspended() || self.blocked_direction.is_some() {
                 self.drive_fault(crate::fault::Fault::MotorUnresponsive).await;
                 return Ok(());
             }
             return self.tick().await;
         };
-        let cfg = self.limits_config;
+        // Read every update, so changes apply right away.
+        let cfg = tracking::settings();
         let error = self.commanded_mm - actual;
         let min = self.limits.min_position_mm;
         let max = self.limits.max_position_mm;
@@ -486,7 +529,7 @@ impl<'a, B: Board> MotionController<'a, B> {
             return Ok(());
         }
         let now = embassy_time::Instant::now().as_micros();
-        let recovering = self.recovery.is_some();
+        let recovering = self.suspended();
         self.feedback = Some(Feedback {
             position_mm: actual,
             error_mm: error,
@@ -498,8 +541,12 @@ impl<'a, B: Board> MotionController<'a, B> {
             recovering,
         });
 
+        if self.cycle.is_some_and(|c| c.phase == Phase::Hold) {
+            return self.advance_hold(actual.clamp(min, max), now, &cfg, target).await;
+        }
+
         let turning = self.blocked_direction.is_some();
-        if !recovering && (turning || error.abs() >= f64::from(cfg.error_mm)) {
+        if self.recovery.is_none() && (turning || error.abs() >= f64::from(cfg.error_mm)) {
             if error.abs() > 30.0 {
                 self.drive_fault(crate::fault::Fault::Tracking).await;
                 return Ok(());
@@ -520,12 +567,19 @@ impl<'a, B: Board> MotionController<'a, B> {
             } else {
                 self.commanded_mm.clamp(start.min(target.position), start.max(target.position))
             };
-            let speed = f64::from(cfg.speed_mm_s).min(target.velocity);
+            let speed = f64::from(cfg.retry_speed_mm_s).min(target.velocity);
             let acceleration = f64::from(cfg.acceleration_mm_s2).min(target.acceleration);
             self.cancel_background();
             self.board.set_position(start).await?;
             self.board.recovery_limits(Some((speed, acceleration))).await?;
             self.recovery = Some(Recovery::new(goal, start, speed, acceleration, now));
+            if !turning {
+                // A possible resistance event: it counts once no progress is
+                // made for `detect_ms`.
+                let dir = if remaining.abs() > 1e-9 { remaining.signum() } else { error.signum() };
+                let force = target.torque.unwrap_or(1.0);
+                self.cycle = Some(Cycle::new(dir, self.stroke_origin, start, force, now));
+            }
             self.commanded_mm = start;
             if let Some(sample) = &mut self.feedback { sample.recovering = true; }
             return Ok(());
@@ -535,45 +589,198 @@ impl<'a, B: Board> MotionController<'a, B> {
             return self.tick().await;
         };
         let position = actual.clamp(min, max);
-        match recovery.advance(position, now, cfg.stall_ms) {
+        let step = recovery.advance(position, now, cfg.detect_ms);
+        let command = recovery.command;
+        let phase = self.cycle.map(|c| c.phase);
+        match step {
             Step::Invalid => self.drive_fault(crate::fault::Fault::Tracking).await,
             Step::Timeout => self.stop_torque().await,
-            Step::Turn if turning => self.stop_torque().await,
+            // Blocked on the way back too, or while giving way: no direction is free.
+            Step::Turn if turning || phase == Some(Phase::Give) => self.stop_torque().await,
+            Step::Turn if self.cycle.is_some() => self.blocked(position, now, &cfg).await?,
             Step::Follow => {
-                self.board.set_position(recovery.command).await?;
-                self.commanded_mm = recovery.command;
-            }
-            step @ (Step::Settled | Step::Turn) => {
-                // Keep the drive limited across a reversal. Only restore after
-                // measured travel has resumed and the residual error is gone.
-                self.board.set_position(position).await?;
-                if step == Step::Settled {
-                    self.board.recovery_limits(None).await?;
+                self.board.set_position(command).await?;
+                self.commanded_mm = command;
+                // Build up the output of a retry, in a few steps.
+                if let Some(cycle) = self.cycle.as_mut().filter(|c| c.phase == Phase::Retry) {
+                    let scale = tracking::retry_scale(cfg.retry_force, now.saturating_sub(cycle.since_us));
+                    if scale != cycle.scale {
+                        cycle.scale = scale;
+                        self.apply_torque().await;
+                    }
                 }
+            }
+            Step::Settled if phase == Some(Phase::Give) => self.start_hold(position, now).await?,
+            Step::Turn => self.turn_back(position).await?,
+            Step::Settled => {
+                // Passed (or caught up): back to the pattern, with the full
+                // Force. Restore normal tracking only after measured travel has
+                // resumed and the residual error is gone.
+                self.board.set_position(position).await?;
+                self.board.recovery_limits(None).await?;
                 self.recovery = None;
+                self.cycle = None;
+                self.blocked_direction = None;
                 self.commanded_mm = position;
                 self.input.current_position[0] = position;
                 self.input.current_velocity[0] = 0.0;
                 self.input.current_acceleration[0] = 0.0;
-                if step == Step::Turn {
-                    // Let the pattern choose the opposite endpoint. Discard any
-                    // queued update for the interrupted half of the stroke.
-                    self.blocked_direction = self.target.map(|t| t.position - position);
-                    let _ = self.channels.move_cmd.try_receive();
-                    self.transition(MotionState::Ready);
-                    self.channels.move_resp.signal(Ok(()));
-                } else {
-                    self.blocked_direction = None;
-                    if let Some(target) = self.target.as_mut() {
-                        target.arrival_velocity = 0.0;
-                        target.acceleration = target.acceleration.min(f64::from(cfg.acceleration_mm_s2));
-                        target.jerk = target.jerk.min(target.acceleration * 10.0);
+                if let Some(target) = self.target.as_mut() {
+                    target.arrival_velocity = 0.0;
+                    target.acceleration = target.acceleration.min(f64::from(cfg.acceleration_mm_s2));
+                    target.jerk = target.jerk.min(target.acceleration * 10.0);
+                }
+                self.apply_torque().await;
+                self.sync_ruckig();
+            }
+        }
+        Ok(())
+    }
+
+    /// Recovery, or Torque's handling of resistance, has taken over from
+    /// the planned trajectory.
+    fn suspended(&self) -> bool {
+        self.recovery.is_some() || self.cycle.is_some()
+    }
+
+    /// Blocked while pushing or retrying: give way, hold, or after the last
+    /// attempt do what the settings say.
+    async fn blocked(&mut self, position: f64, now: u64, cfg: &tracking::Settings) -> Result<(), B::Error> {
+        let (min, max) = (self.limits.min_position_mm, self.limits.max_position_mm);
+        let Some(cycle) = self.cycle.as_mut() else { return Ok(()) };
+        match cycle.blocked(cfg, position, min, max) {
+            Reaction::Give(goal) => {
+                cycle.enter(Phase::Give, position, now);
+                let acceleration = self.target.map_or(f64::INFINITY, |t| t.acceleration);
+                let acceleration = f64::from(cfg.acceleration_mm_s2).min(acceleration);
+                let speed = f64::from(cfg.give_speed_mm_s);
+                self.board.set_position(position).await?;
+                self.commanded_mm = position;
+                self.board.recovery_limits(Some((speed, acceleration))).await?;
+                self.recovery = Some(Recovery::new(goal, position, speed, acceleration, now));
+                // Back to Force after a softer retry
+                self.apply_torque().await;
+            }
+            Reaction::Hold => self.start_hold(position, now).await?,
+            Reaction::GiveUp(after) => {
+                let cycle = *cycle;
+                self.cycle = None;
+                match after {
+                    tracking::After::Pause => {
+                        self.pause_in_place().await?;
+                        tracking::request_pause();
                     }
-                    self.sync_ruckig();
+                    tracking::After::Shorter | tracking::After::Reverse => {
+                        if after == tracking::After::Shorter {
+                            self.limit = Some(Limit::before(cycle.blocked_mm, cycle.origin, cycle.dir, min, max));
+                        }
+                        self.turn_back(position).await?;
+                    }
                 }
             }
         }
         Ok(())
+    }
+
+    async fn start_hold(&mut self, position: f64, now: u64) -> Result<(), B::Error> {
+        self.board.set_position(position).await?;
+        self.commanded_mm = position;
+        self.recovery = None;
+        if let Some(cycle) = self.cycle.as_mut() {
+            cycle.enter(Phase::Hold, position, now);
+        }
+        self.apply_torque().await;
+        Ok(())
+    }
+
+    /// Holds the position (yielding to a push), then starts the next retry
+    /// towards the target of the blocked stroke.
+    async fn advance_hold(
+        &mut self,
+        actual: f64,
+        now: u64,
+        cfg: &tracking::Settings,
+        target: MotionTarget,
+    ) -> Result<(), B::Error> {
+        let Some(cycle) = self.cycle.as_mut() else { return Ok(()) };
+        if (cycle.hold_mm - actual).abs() > 30.0 {
+            self.drive_fault(crate::fault::Fault::Tracking).await;
+            return Ok(());
+        }
+        if !cycle.hold(actual, now, cfg.hold_ms) {
+            let hold = cycle.hold_mm;
+            self.board.set_position(hold).await?;
+            self.commanded_mm = hold;
+            return Ok(());
+        }
+        cycle.enter(Phase::Retry, actual, now);
+        cycle.scale = tracking::retry_scale(cfg.retry_force, 0);
+        let speed = f64::from(cfg.retry_speed_mm_s).min(target.velocity);
+        let acceleration = f64::from(cfg.acceleration_mm_s2).min(target.acceleration);
+        self.board.set_position(actual).await?;
+        self.commanded_mm = actual;
+        self.board.recovery_limits(Some((speed, acceleration))).await?;
+        self.recovery = Some(Recovery::new(target.position, actual, speed, acceleration, now));
+        self.apply_torque().await;
+        Ok(())
+    }
+
+    /// Ends the blocked half-stroke where the rod is and lets the pattern
+    /// choose the opposite endpoint. Its first 3 mm are checked under the
+    /// recovery limits.
+    async fn turn_back(&mut self, position: f64) -> Result<(), B::Error> {
+        // Keep the drive limited across a reversal.
+        self.board.set_position(position).await?;
+        self.recovery = None;
+        self.cycle = None;
+        self.commanded_mm = position;
+        self.input.current_position[0] = position;
+        self.input.current_velocity[0] = 0.0;
+        self.input.current_acceleration[0] = 0.0;
+        // Discard any queued update for the interrupted half of the stroke.
+        self.blocked_direction = self.target.map(|t| t.position - position);
+        let _ = self.channels.move_cmd.try_receive();
+        self.transition(MotionState::Ready);
+        self.channels.move_resp.signal(Ok(()));
+        Ok(())
+    }
+
+    /// Stops resistance handling and holds where the rod is, paused with the
+    /// pattern's target kept: Resume continues it.
+    async fn pause_in_place(&mut self) -> Result<(), B::Error> {
+        let (min, max) = (self.limits.min_position_mm, self.limits.max_position_mm);
+        let position = self.feedback.map_or(self.commanded_mm, |f| f.position_mm).clamp(min, max);
+        self.cancel_background();
+        self.recovery = None;
+        self.cycle = None;
+        self.blocked_direction = None;
+        self.board.set_position(position).await?;
+        self.board.recovery_limits(None).await?;
+        self.commanded_mm = position;
+        self.input.control_interface = ControlInterface::Position;
+        self.input.current_position[0] = position;
+        self.input.current_velocity[0] = 0.0;
+        self.input.current_acceleration[0] = 0.0;
+        self.output.new_velocity[0] = 0.0;
+        self.output.new_acceleration[0] = 0.0;
+        if let Some(target) = self.target.as_mut() {
+            target.arrival_velocity = 0.0;
+            target.min_duration = None;
+        }
+        self.apply_torque().await;
+        self.transition(MotionState::Paused);
+        Ok(())
+    }
+
+    fn publish_tracking(&self) {
+        let status = tracking::Status {
+            phase: self.cycle.map_or(Phase::Push, |c| c.phase),
+            attempt: self.cycle.map_or(0, |c| c.attempt),
+            limit_mm: self.limit.map(|l| l.mm as f32),
+        };
+        if tracking::status() != status {
+            tracking::publish(status);
+        }
     }
 
     /// Sample the ruckig trajectory and send the position to the board.
@@ -685,6 +892,13 @@ impl<'a, B: Board> MotionController<'a, B> {
                     self.sync_ruckig();
                 }
                 _ => {
+                    // A Torque stroke reached a shortened turn point: creep on,
+                    // until the full stroke is back.
+                    if let (Some(limit), Some(target)) = (self.limit.as_mut(), self.target.filter(|t| t.torque.is_some()))
+                        && limit.arrived(target.requested, tracking::settings().creep_mm)
+                    {
+                        self.limit = None;
+                    }
                     self.target = None;
                     self.channels.move_resp.signal(Ok(()));
                     self.transition(MotionState::Ready);
@@ -1000,6 +1214,8 @@ impl<'a, B: Board> MotionController<'a, B> {
     fn finish_torque(&mut self) {
         self.input.control_interface = ControlInterface::Position;
         self.target = None;
+        self.limit = None;
+        self.cycle = None;
         self.transition(MotionState::Ready);
         self.respond(StateResponse::Completed);
     }
@@ -1108,9 +1324,12 @@ impl<'a, B: Board> MotionController<'a, B> {
         // Plan against the same ceiling that is written to the drive. During
         // recovery and its return probe, output can only decrease.
         let torque = cmd.torque.map(|requested| {
-            let cap = f64::from(self.limits_config.output_pct) / 100.0;
+            let cap = f64::from(tracking::settings().output_pct) / 100.0;
             let output = requested.clamp(0.0, cap);
-            if self.recovery.is_some() || self.blocked_direction.is_some() {
+            if let Some(cycle) = &self.cycle {
+                // A retry may use less, see `apply_torque`
+                output.min(cycle.force)
+            } else if self.recovery.is_some() || self.blocked_direction.is_some() {
                 output.min(self.applied_torque.unwrap_or(0.0))
             } else {
                 output
@@ -1123,7 +1342,12 @@ impl<'a, B: Board> MotionController<'a, B> {
             speed = speed.min(self.fraction_to_velocity(v));
             acceleration = acceleration.min((a * self.limits.max_acceleration_mm_s2).max(1.0));
         }
-        let position = self.fraction_to_mm(cmd.position);
+        let requested = self.fraction_to_mm(cmd.position);
+        // Only Torque strokes turn early after the last attempt was blocked.
+        let position = match (torque, self.limit) {
+            (Some(_), Some(limit)) => limit.clamp(requested),
+            _ => requested,
+        };
         let mut jerk = match cmd.acceleration {
             Some(_) => (acceleration / EXPLICIT_ACCELERATION_RAMP_SECS).clamp(1.0, self.limits.max_jerk_mm_s3),
             None => self.fraction_to_jerk(cmd.jerk, speed, torque.is_none()),
@@ -1142,6 +1366,7 @@ impl<'a, B: Board> MotionController<'a, B> {
             explicit_acceleration: cmd.acceleration.is_some() || torque.is_some(),
             acceleration,
             torque,
+            requested,
         }
     }
 
@@ -1189,7 +1414,11 @@ impl<'a, B: Board> MotionController<'a, B> {
     }
 
     async fn apply_torque(&mut self) {
-        let fraction = self.target.and_then(|t| t.torque).unwrap_or(1.0);
+        // A retry uses the retry force, never more than Force
+        let fraction = self.target.and_then(|t| t.torque).map(|force| match self.cycle {
+            Some(cycle) if cycle.phase == Phase::Retry => force.min(cycle.force) * cycle.scale,
+            _ => force,
+        }).unwrap_or(1.0);
         if self.applied_torque == Some(fraction) {
             return;
         }
@@ -1240,8 +1469,11 @@ impl<'a, B: Board> MotionController<'a, B> {
 
     fn publish_state(&self) {
         let position_mm = self.commanded_mm.clamp(self.limits.min_position_mm, self.limits.max_position_mm);
-        let velocity_mm_s = self.recovery.as_ref().map_or(self.output.new_velocity[0], |r| r.speed);
-        let acceleration_mm_s2 = self.recovery.as_ref().map_or(self.output.new_acceleration[0], |r| r.acceleration_now);
+        let (velocity_mm_s, acceleration_mm_s2) = match (&self.recovery, &self.cycle) {
+            (Some(r), _) => (r.speed, r.acceleration_now),
+            (None, Some(_)) => (0.0, 0.0),
+            (None, None) => (self.output.new_velocity[0], self.output.new_acceleration[0]),
+        };
         let torque = self.applied_torque.unwrap_or(0.0);
 
         self.channels
@@ -1262,6 +1494,8 @@ impl<'a, B: Board> MotionController<'a, B> {
         );
         let (velocity_mm_s, acceleration_mm_s2) = if let Some(recovery) = &self.recovery {
             (recovery.speed, recovery.acceleration_now)
+        } else if self.cycle.is_some() {
+            (0.0, 0.0)
         } else if moving {
             (self.output.new_velocity[0], self.output.new_acceleration[0])
         } else {
@@ -1305,8 +1539,12 @@ impl<'a, B: Board> MotionController<'a, B> {
             self.target = None;
             self.feedback = None;
         }
+        if matches!(new_state, MotionState::Disabled | MotionState::PostHome) {
+            self.limit = None;
+        }
         if new_state == MotionState::Disabled {
             self.recovery = None;
+            self.cycle = None;
             self.blocked_direction = None;
             crate::homing::lost();
         }

@@ -1,5 +1,6 @@
 // Run with Playwright available to Node after cargo test -p web-telemetry.
 // Pass the generated index.html to exercise the exact firmware bundle.
+// SHOTS=<folder> saves screenshots of the phone and desktop layouts there.
 const {chromium} = require("playwright");
 const {spawn} = require("node:child_process");
 const assert = require("node:assert/strict");
@@ -68,19 +69,89 @@ async function live(browser, fixed) {
   assert.equal(await page.inputValue("#pattern"), "1");
   await click("stop");
   await page.waitForSelector("#state:text('Stopped')");
-  await click("options");
-  await click("tracking");
-  await page.fill("#trackingPanel input[name=speed]","15");
-  await page.fill("#trackingPanel input[name=output]","40");
-  await click("applyTracking");
-  await page.waitForSelector("#trackingMessage:text('Applied')");
-  await click("close");
+  // Torque: "When it meets resistance", only for Torque
+  assert(await page.isHidden("#res"));
+  await page.selectOption("#pattern",{label:"Torque"});
+  await visible("res");
+  // Collapsed on a small phone, so Start and Stop stay in view
+  assert.equal(await page.getAttribute("#resHead","aria-expanded"),"false");
+  assert(await page.isHidden("#profiles"));
+  assert(await page.locator("#stop").isVisible());
+  await click("resHead");
+  await visible("profiles");
+  const text = id => page.textContent("#"+id);
+  const pressed = selector => page.getAttribute(selector,"aria-pressed");
+  const slide = (id, value) => page.locator("#"+id).evaluate((el,v)=>{
+    el.value=v; el.dispatchEvent(new Event("input"));
+  },value);
+  assert.equal(await text("resSummary"),"Balanced");
+  assert.equal(await pressed("#profiles [data-v=Balanced]"),"true");
+  assert.equal(await text("r_giveVal"),"12 mm");
+  assert.equal(await text("r_holdVal"),"1.0 s");
+  assert.equal(await text("r_attemptsVal"),"3");
+  await page.locator("#profiles [data-v=Soft]").tap();
+  assert.equal(await text("resSummary"),"Soft");
+  assert.equal(await text("r_giveVal"),"25 mm");
+  assert.equal(await text("r_holdVal"),"2.0 s");
+  // Still Soft once the machine confirmed it
+  await page.waitForTimeout(900);
+  assert.equal(await text("resSummary"),"Soft");
+  assert.match(await text("profileDesc"),/turns around/);
+  await slide("r_give",0);
+  assert.equal(await text("r_giveVal"),"stay where pushed");
+  assert.equal(await text("resSummary"),"Custom");
+  assert.equal(await text("profileDesc"),"Your own settings.");
+  await slide("r_attempts",6);
+  assert.equal(await text("r_attemptsVal"),"keep trying");
+  await click("resistance");
+  await visible("resistancePanel");
+  assert.equal(await text("heading"),"Torque · Advanced");
+  assert.equal(await pressed("#rforce [data-v=softer]"),"true");
+  assert.equal(await pressed("#after [data-v=reverse]"),"true");
+  await page.locator("#after [data-v=pause]").tap();
+  await slide("r_output",40);
+  await slide("r_rspeed",15);
+  await slide("r_creep",0);
+  assert.equal(await text("r_creepVal"),"off");
+  assert.equal(await text("r_detectVal"),"350 ms");
+  await page.waitForTimeout(900);
+  assert.equal(await pressed("#after [data-v=pause]"),"true");
+  assert.equal(await text("r_outputVal"),"40%");
+  await click("advDone");
+  await page.waitForSelector("#sheet",{state:"hidden"});
+  // Kept by the machine, and the open card by this browser
   await page.reload();
   await visible("stop");
+  await page.selectOption("#pattern",{label:"Torque"});
+  await visible("profiles");
+  assert.equal(await text("resSummary"),"Custom");
+  assert.equal(await text("r_giveVal"),"stay where pushed");
+  assert.equal(await text("r_attemptsVal"),"keep trying");
   await click("options");
-  await click("tracking");
-  assert.equal(await page.inputValue("#trackingPanel input[name=speed]"),"15");
+  await click("resistanceOption");
+  assert.equal(await text("r_rspeedVal"),"15 mm/s");
+  assert.equal(await pressed("#after [data-v=pause]"),"true");
   await click("close");
+  const noSideScroll = () => page.evaluate(() =>
+    document.documentElement.scrollWidth <= innerWidth && document.getElementById("screen").scrollWidth <= document.getElementById("screen").clientWidth);
+  assert(await noSideScroll());
+  if (process.env.SHOTS) await page.screenshot({path: resolve(process.env.SHOTS, "live-360.png"), fullPage: true});
+  // The phase of a running Torque pattern, from the mock's scripted resistance
+  await page.locator("#profiles [data-v=Balanced]").tap();
+  await page.waitForTimeout(400);
+  await click("toggle");
+  await page.waitForSelector("#chip:text('Pushing')",{timeout:8000});
+  await page.waitForSelector("#chip:text('Giving way 12 mm')",{timeout:5000});
+  assert.equal(await page.getAttribute("#chip","class"),"chip give");
+  await page.waitForSelector("#chip:text('Holding')");
+  await page.waitForSelector("#chip:text('Retry 1 of 3')");
+  assert(await noSideScroll());
+  await click("debug");
+  await page.waitForSelector("#stRecovery:text-matches('Retry|Giving|Holding')");
+  await click("close");
+  await click("stop");
+  await page.waitForSelector("#state:text('Stopped')");
+  assert(await page.isHidden("#chip"));
   const maxSpeed = () => page.getAttribute("#speed","max");
   await page.selectOption("#pattern",{label:"Torque"});
   assert.equal(await maxSpeed(),"31");
@@ -174,6 +245,44 @@ async function live(browser, fixed) {
   console.log("Live, lazy Preview, setup, PIN changes, reconnect, forget and QR passed");
 }
 
+async function desktop(browser) {
+  // Too low for the open card: it starts collapsed
+  const low = await browser.newPage({viewport:{width:1280,height:720}});
+  await low.goto(url+"#key="+key+"&code=234567");
+  await low.waitForSelector("#stop:visible");
+  await low.selectOption("#pattern",{label:"Torque"});
+  await low.waitForSelector("#res:visible");
+  await low.waitForTimeout(100);
+  assert.equal(await low.getAttribute("#resHead","aria-expanded"),"false");
+  await low.close();
+  const page = await browser.newPage({viewport:{width:1440,height:960}});
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on("pageerror", e => { errors.push(e); console.error(e); });
+  const bundle = process.argv[2] !== "--fixed-code" && process.argv[2];
+  if (bundle) await page.route(url, route => route.fulfill({path:resolve(bundle),contentType:"text/html"}));
+  await page.goto(url+"#key="+key+"&code=234567");
+  await page.waitForSelector("#stop:visible");
+  await page.selectOption("#pattern",{label:"Torque"});
+  await page.waitForSelector("#res:visible");
+  // Open by default on a tall screen, in the right column below the sliders
+  await page.waitForSelector("#profiles:visible");
+  const box = id => page.locator("#"+id).boundingBox();
+  const [res, faders, actions, visual] = await Promise.all(["res","faders","toggle","assembly"].map(box));
+  assert(res.y >= faders.y + faders.height - 1 && res.y + res.height <= actions.y + 1, JSON.stringify({res, faders, actions}));
+  assert(res.x > visual.x + visual.width);
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  // Start, Stop and the footer stay in view
+  assert(await page.evaluate(() => document.getElementById("screen").scrollHeight <= document.getElementById("screen").clientHeight + 1));
+  if (process.env.SHOTS) await page.screenshot({path: resolve(process.env.SHOTS, "live-desktop.png")});
+  await page.locator("#resistance").click();
+  await page.waitForSelector("#resistancePanel:visible");
+  if (process.env.SHOTS) await page.screenshot({path: resolve(process.env.SHOTS, "advanced-desktop.png")});
+  assert.deepEqual(errors,[]);
+  await page.close();
+  console.log("Desktop layout of the resistance card passed");
+}
+
 async function setup(browser) {
   const page = await browser.newPage();
   page.setDefaultTimeout(5000);
@@ -224,6 +333,7 @@ async function setup(browser) {
     await Promise.race([once(mock.stdout,"data"),once(mock,"exit").then(()=>{throw Error("Mock failed to start");})]);
     browser = await chromium.launch();
     await live(browser, fixed);
+    if (!fixed) await desktop(browser);
     if (!fixed) await setup(browser);
   } finally { mock.kill(); await browser?.close(); }
 })().catch(err=>{console.error(err); process.exitCode=1;});

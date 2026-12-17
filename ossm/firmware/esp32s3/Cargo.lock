@@ -1198,7 +1198,7 @@ dependencies = [
 
 [[package]]
 name = "esp32s3"
-version = "2.2.13"
+version = "2.2.14"
 dependencies = [
  "ble-remote",
  "crc",
@@ -1696,6 +1696,7 @@ dependencies = [
  "embedded-io 0.6.1",
  "esp-hal",
  "esp-hal-smartled",
+ "log",
  "m57aim-motor",
  "ossm-core",
  "rs485-board",

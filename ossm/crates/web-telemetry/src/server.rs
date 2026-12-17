@@ -862,10 +862,9 @@ async fn handle_message(
         _ if !session.controlling.get() => {
             reply(replies, r#"{"type":"error","message":"not in control"}"#);
         }
-        Command::Tracking(settings) => {
-            let stopped = motion.state().phase == MotionPhase::Disabled
-                && remote.status().engine == EnginePhase::Idle;
-            let response = if stopped && ossm::tracking::configure(settings) {
+        // Applies live: the motion controller reads the settings every update
+        Command::Tracking(update) => {
+            let response = if ossm::tracking::configure(update.apply(ossm::tracking::settings())) {
                 r#"{"type":"tracking","ok":true}"#
             } else {
                 r#"{"type":"tracking","ok":false}"#
@@ -967,7 +966,7 @@ async fn write_loop(
     let resend_every = STATE_RESEND_INTERVAL_MS / STATE_CHECK_INTERVAL_MS;
     let mut ticks_since_state = u64::MAX;
     let mut ticks_since_status = u64::MAX;
-    let mut last_state: Option<(EnginePhase, PatternState)> = None;
+    let mut last_state: Option<(EnginePhase, PatternState, ossm::tracking::Settings, ossm::tracking::Status)> = None;
     let mut last_status: Option<json::StatusKey> = None;
     let mut message: Message = String::new();
     let mut buf = [0u8; MAX_MESSAGE + TAG_LENGTH];
@@ -995,7 +994,8 @@ async fn write_loop(
             }
             Either4::Second(()) => {
                 let status = remote.status();
-                let current = (status.engine, status.pattern);
+                // A new Torque phase or setting is sent right away too
+                let current = (status.engine, status.pattern, ossm::tracking::settings(), ossm::tracking::status());
                 ticks_since_state = ticks_since_state.saturating_add(1);
                 if last_state != Some(current) || ticks_since_state >= resend_every {
                     json::state(current.0, &current.1, &mut message);

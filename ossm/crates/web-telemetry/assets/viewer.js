@@ -66,7 +66,7 @@ $("theme").onclick=()=>{
   root.classList.toggle("light"); renderTheme();
   try { localStorage.setItem("ossm-theme",root.classList.contains("light")?"light":"dark"); } catch {}
 };
-const titles={tracking:"Torque · Force and recovery",access:"Pair OSSM",debug:"Debug",graphs:"Motion graph",options:"Settings",firmware:"Firmware"};
+const titles={resistance:"Torque · Advanced",access:"Pair OSSM",debug:"Debug",graphs:"Motion graph",options:"Settings",firmware:"Firmware"};
 function openPanel(id) {
   $("heading").textContent=titles[id];
   for(const name of Object.keys(titles)) $(name+"Panel").hidden=id!==name;
@@ -75,12 +75,7 @@ function openPanel(id) {
     if (S.recorder) recompute();
     else loadSim();
   }
-  if (id === "tracking" && S.tracking) {
-    for (const [key,value] of Object.entries(S.tracking))
-      $("trackingPanel").elements.namedItem(key).value=value;
-    $("trackingMessage").textContent="";
-    renderTracking();
-  }
+  if (id === "resistance") { $("trackingMessage").textContent=""; renderResistance(); }
   $(id+"Panel").scrollTop=0;
   $("close").focus();
 }
@@ -88,22 +83,141 @@ for(const id of Object.keys(titles)) $(id).onclick=()=>openPanel(id);
 for(const button of document.querySelectorAll("[data-panel]")) button.onclick=()=>openPanel(button.dataset.panel);
 $("close").onclick=()=>$("sheet").close();
 const ota=setupUpdates(S,send,renderControls);
-function renderTracking() {
-  $("tracking").hidden=!S.tracking;
-  const stopped=S.status?.motor==="disabled" && S.device?.engine==="idle";
-  const allowed=S.tracking && S.control && stopped && !ota.busy && !S.status.fault;
-  $("applyTracking").disabled=!allowed;
-  for (const input of $("trackingPanel").querySelectorAll("input")) input.disabled=!allowed;
-  if (!allowed) $("trackingMessage").textContent="Unlock controls and press Stop to make changes.";
-  else if ($("trackingMessage").textContent.startsWith("Unlock controls and")) $("trackingMessage").textContent="";
-}
-$("trackingPanel").onsubmit=e=>{
-  e.preventDefault();
-  if ($("applyTracking").disabled) return;
-  const values=Object.fromEntries(Array.from(new FormData(e.target), ([k,v])=>[k, Number(v)]));
-  $("trackingMessage").textContent="Waiting for confirmation…";
-  send({type:"tracking",...values});
+// ---- Torque: when it meets resistance ----
+// Profiles are presets of the viewer: picking one sends all of its values.
+const PROFILES = {
+  Soft: {give: 25, hold: 2000, attempts: 2, gspeed: 40, rspeed: 15, rforce: "softer", after: "reverse", creep: 0, detect: 350,
+    desc: "Backs off far and waits, tries again gently, then turns around."},
+  Balanced: {give: 12, hold: 1000, attempts: 3, gspeed: 60, rspeed: 25, rforce: "same", after: "shorter", creep: 0, detect: 300,
+    desc: "Backs off a little, waits a second, tries three times, then shortens the stroke."},
+  Firm: {give: 5, hold: 400, attempts: 4, gspeed: 80, rspeed: 40, rforce: "same", after: "shorter", creep: 2, detect: 250,
+    desc: "Barely backs off and returns quickly. Creeps 2 mm deeper each stroke."},
+  Persistent: {give: 8, hold: 800, attempts: 6, gspeed: 60, rspeed: 20, rforce: "build", after: "shorter", creep: 3, detect: 300,
+    desc: "Keeps trying, builds force up to the Force setting on each retry."},
 };
+const PROFILE_KEYS = ["give", "hold", "attempts", "gspeed", "rspeed", "rforce", "after", "creep", "detect"];
+const RES_SLIDERS = {
+  give: {name: "Give way", min: 0, max: 40, value: v => v ? v + " mm" : "stay where pushed", box: "resFaders"},
+  hold: {name: "Hold", min: 0, max: 5000, step: 100, value: v => (v / 1000).toFixed(1) + " s", box: "resFaders"},
+  attempts: {name: "Attempts", min: 1, max: 6, value: v => v >= 6 ? "keep trying" : String(v), box: "resFaders"},
+  gspeed: {name: "Give-way speed", min: 10, max: 120, value: v => v + " mm/s", box: "advGive"},
+  rspeed: {name: "Retry speed", min: 5, max: 60, value: v => v + " mm/s", box: "advRetry"},
+  creep: {name: "Creep per stroke", hint: "with Shorter stroke", min: 0, max: 10, value: v => v ? v + " mm" : "off", box: "advAfter"},
+  detect: {name: "React after", min: 100, max: 1000, step: 50, value: v => v + " ms", box: "advDetect"},
+  output: {name: "Motor output", min: 5, max: 100, value: v => v + "%", box: "advMotor"},
+  accel: {name: "Recovery acceleration", min: 50, max: 300, step: 10, value: v => v + " mm/s²", box: "advMotor"},
+  error: {name: "Position error", min: 2, max: 10, value: v => v + " mm", box: "advMotor"},
+};
+for (const [k, d] of Object.entries(RES_SLIDERS))
+  $(d.box).insertAdjacentHTML("beforeend", '<div class="fader"><label class="row" for="r_' + k + '"><span>' + d.name +
+    (d.hint ? ' <span class="hint">· ' + d.hint + '</span>' : '') + '</span><output id="r_' + k + 'Val" for="r_' + k + '"></output></label>' +
+    '<div class="range"><input type="range" id="r_' + k + '" min="' + d.min + '" max="' + d.max + '" step="' + (d.step || 1) + '" aria-label="' + d.name + '"></div></div>');
+for (const name of [...Object.keys(PROFILES), "Custom"])
+  $("profiles").insertAdjacentHTML("beforeend", '<button data-v="' + name + '" aria-pressed="false">' + name + '</button>');
+const profileOf = t => Object.keys(PROFILES).find(n => PROFILE_KEYS.every(k => PROFILES[n][k] === t[k])) || "Custom";
+// Values just set here, shown until the machine confirms them
+const trackingEdit = {values: {}, at: 0, timer: null, pending: {}};
+const resAllowed = () => S.mode === "live" && S.control && S.connected && !ota.busy && !!S.tracking;
+function setTracking(values) {
+  if (!resAllowed()) return;
+  Object.assign(trackingEdit.values, values);
+  Object.assign(trackingEdit.pending, values);
+  Object.assign(S.tracking, values);
+  trackingEdit.at = Date.now();
+  // At most 10 updates per second, like the sliders
+  if (!trackingEdit.timer) trackingEdit.timer = setTimeout(() => {
+    if (resAllowed()) send({type: "tracking", ...trackingEdit.pending});
+    trackingEdit.pending = {};
+    trackingEdit.timer = null;
+  }, 100);
+  renderResistance();
+}
+function trackingState(m) {
+  if (!m) return null;
+  if (Date.now() - trackingEdit.at < 600) return {...m, ...trackingEdit.values};
+  trackingEdit.values = {};
+  return m;
+}
+for (const k of Object.keys(RES_SLIDERS)) $("r_" + k).oninput = e => setTracking({[k]: +e.target.value});
+$("profiles").onclick = e => {
+  const name = e.target.closest("button")?.dataset.v;
+  if (!PROFILES[name]) return;
+  const {desc, ...values} = PROFILES[name];
+  setTracking(values);
+};
+for (const id of ["rforce", "after"]) $(id).onclick = e => {
+  const v = e.target.closest("button")?.dataset.v;
+  if (v) setTracking({[id]: v});
+};
+// Open unless chosen otherwise, as long as Start and Stop stay in view
+let resChoice = null, resFits = null;
+try { resChoice = localStorage.getItem("ossm-resistance"); } catch {}
+$("resHead").insertAdjacentHTML("beforeend", ico("down"));
+$("resHead").onclick = () => {
+  resChoice = $("res").classList.contains("closed") ? "open" : "closed";
+  try { localStorage.setItem("ossm-resistance", resChoice); } catch {}
+  renderResistance();
+};
+$("advDone").onclick = () => $("sheet").close();
+const torqueSelected = () => {
+  const s = settings(), pattern = S.mode === "live" && S.control && S.selected != null ? S.selected : s.pattern;
+  return S.info.patterns.find(p => p.idx === pattern)?.name === "Torque";
+};
+function renderResistance() {
+  const t = S.tracking, supported = t?.give != null;
+  const show = S.mode === "live" && supported && torqueSelected();
+  $("res").hidden = !show;
+  $("screen").classList.toggle("has-res", show);
+  $("resistanceOption").hidden = !supported;
+  if (!supported) return;
+  const open = resChoice ? resChoice === "open" : resFits !== false;
+  $("res").classList.toggle("closed", !open);
+  $("resHead").setAttribute("aria-expanded", open);
+  if (show && !resChoice && resFits === null) requestAnimationFrame(() => {
+    if (resFits !== null || $("res").hidden) return;
+    const screen = $("screen");
+    resFits = screen.scrollHeight <= screen.clientHeight + 1;
+    if (!resFits) renderResistance();
+  });
+  const profile = profileOf(t), allowed = resAllowed();
+  $("resSummary").textContent = profile;
+  $("profileDesc").textContent = PROFILES[profile]?.desc || "Your own settings.";
+  for (const b of $("profiles").children) { b.setAttribute("aria-pressed", b.dataset.v === profile); b.disabled = !allowed; }
+  for (const id of ["rforce", "after"]) for (const b of $(id).children) { b.setAttribute("aria-pressed", b.dataset.v === t[id]); b.disabled = !allowed; }
+  for (const [k, d] of Object.entries(RES_SLIDERS)) {
+    const input = $("r_" + k);
+    if (t[k] == null) continue;
+    if (document.activeElement !== input || !allowed) input.value = t[k];
+    input.disabled = !allowed;
+    fillRange(input);
+    $("r_" + k + "Val").value = d.value(t[k]);
+  }
+  if (!allowed) $("trackingMessage").textContent = "Unlock controls to make changes.";
+  else if ($("trackingMessage").textContent.startsWith("Unlock")) $("trackingMessage").textContent = "";
+}
+// The phase of the Torque pattern, for the chip above the graph
+const PHASE_COLORS = {give: "#f5b34238", hold: "#5ab4ff38", retry: "#8b5cf640"};
+function phaseText(now = performance.now()) {
+  const t = S.tracking;
+  if (!t?.phase) return null;
+  switch (t.phase) {
+    case "give": return "Giving way " + t.give + " mm";
+    case "hold": return "Holding " + Math.max(0, t.hold / 1000 - (now - (S.holdAt ?? now)) / 1000).toFixed(1) + " s";
+    case "retry": return "Retry " + t.attempt + (t.attempts >= 6 ? "" : " of " + t.attempts);
+    default: return t.limit != null ? "Shorter stroke · " + Math.round(t.limit - S.info.minPosition) + " mm" : "Pushing";
+  }
+}
+function renderChip(now) {
+  const d = S.device, torque = S.info.patterns.find(p => p.idx === d?.pattern)?.name === "Torque";
+  const show = S.mode === "live" && S.connected && torque && d.engine === "playing" && !!S.tracking?.phase;
+  const chip = $("chip");
+  if (chip.hidden !== !show) chip.hidden = !show;
+  if (!show) return false;
+  const text = phaseText(now), cls = "chip " + (S.tracking.phase === "push" ? "" : S.tracking.phase);
+  if (chip.textContent !== text) chip.textContent = text;
+  if (chip.className !== cls.trim()) chip.className = cls.trim();
+  return true;
+}
 // ---- Simulation (firmware pattern code compiled to WebAssembly) ----
 let loadingSim = false, simFailed = false;
 async function loadSim() {
@@ -211,7 +325,7 @@ function playPauseAction() {
 }
 
 function renderPlayPause() {
-  renderTracking();
+  renderResistance();
   const live=S.mode==="live", action=playPauseAction();
   const unlocked=S.control && S.connected && !ota.busy;
   const showStop=unlocked && (live || !["idle","ready"].includes(S.device?.engine));
@@ -583,7 +697,7 @@ function handle(m) {
       S.info = m; $("stFw").textContent = `protocol ${m.protocol}`; renderControls(); recompute(true);
       S.authRetries = 3; authenticate();
     } else if (m.type === "tracking") {
-      $("trackingMessage").textContent=m.ok?"Applied until the next restart.":"Stop the motor and try again.";
+      $("trackingMessage").textContent=m.ok?"":"Not applied. Unlock controls and try again.";
     } else if (m.type === "update") {
       ota.reply(m);
     } else if (m.type === "code") {
@@ -630,7 +744,7 @@ function handle(m) {
       ping();
       const now = performance.now(), dev = m.t / 1000;
       S.offset = S.offset === null ? now - dev : Math.min(S.offset + 0.001, now - dev);
-      S.live.push({t: dev, p: m.measured ?? m.position, v: m.velocity, a: m.acceleration});
+      S.live.push({t: dev, p: m.measured ?? m.position, v: m.velocity, a: m.acceleration, ph: S.tracking?.phase});
       S.late.push(now - S.offset - dev);
       if (S.late.length > LATE_WINDOW) S.late.shift();
       while (S.live.length && S.live[0].t < dev - (LIVE_WINDOW_S + 1) * 1000) S.live.shift();
@@ -638,7 +752,8 @@ function handle(m) {
       if (m.recovering && S.dragging) cancelDrag();
       S.lastMotion = m;
     } else if (m.type === "state") {
-      S.tracking=m.tracking;
+      if (m.tracking?.phase === "hold" && S.tracking?.phase !== "hold") S.holdAt = performance.now();
+      S.tracking=trackingState(m.tracking);
       const pct = x => Math.round(x * 100);
       S.device = {
         // Keep showing the last pattern while the engine is idle
@@ -678,7 +793,8 @@ function renderStatus() {
   set("stMeasured", lm?.measured != null ? ((lm.measured-S.info.minPosition).toFixed(1)+" mm") : "–");
   set("stError", lm?.errorMm != null ? (lm.errorMm.toFixed(1)+" mm") : "–");
   set("stAmps", lm?.currentA != null ? (lm.currentA.toFixed(2)+" A") : "–");
-  set("stRecovery", m.fault==="tracking" ? "Blocked" : lm?.recovering ? "Active" : "Inactive");
+  const phase = S.tracking?.phase && (S.tracking.phase !== "push" || S.tracking.limit != null) ? phaseText() : null;
+  set("stRecovery", m.fault==="tracking" ? "Blocked" : phase || (lm?.recovering ? "Active" : "Inactive"));
   set("stPos", lm ? `${(lm.position - S.info.minPosition).toFixed(1)} mm` : "–");
   const duration = s => s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor(s / 60) % 60} min` : `${Math.floor(s / 60)} min ${s % 60} s`;
   set("stUptime", duration(m.uptime));
@@ -843,11 +959,19 @@ function overview(n, pts, start, end, cursor) {
   if (!w || !h || !n || end<=start) return;
   const x = t => (t-start)/(end-start)*(w-12);
   const y = p => h-6-clamp((p-S.info.minPosition)/span())*(h-12);
+  const stride = Math.max(1,Math.ceil(n/w));
+  // Torque: give way, hold and retry as bands
+  for (let i=0;i<n-1;i+=stride) {
+    const q=pts(i), color=q.ph && PHASE_COLORS[q.ph];
+    if (!color) continue;
+    const next=pts(Math.min(n-1,i+stride));
+    ctx.fillStyle=color;
+    ctx.fillRect(x(q.t),0,x(next.t)-x(q.t)+0.6,h);
+  }
   ctx.strokeStyle = css("--purple");
   ctx.lineWidth = 2;
   ctx.lineJoin = "round";
   ctx.beginPath();
-  const stride = Math.max(1,Math.ceil(n/w));
   for (let i=0;i<n;i+=stride) {
     const q=pts(i);
     ctx.lineTo(x(q.t),y(q.p));
@@ -921,7 +1045,7 @@ function frame() {
     } else state=simFailed?"Tap Preview to reload":"Loading preview…";
     if(engine==="playing" || engine==="manual" || engine==="homing") state="OSSM active";
   }
-  if(live && S.lastMotion?.recovering) state="Torque · Limited tracking";
+  if(!renderChip(now) && live && S.lastMotion?.recovering) state="Torque · Limited tracking";
   if(S.status?.fault) state=FAULT[S.status.fault] || "Motor fault";
   if($("state").textContent!==state) $("state").textContent=state;
   $("dot").style.background=S.status?.fault?"var(--red)":(live?S.connected:S.playing)?"var(--green)":"var(--quiet)";

@@ -267,8 +267,14 @@ fn torque_yields_reverses_and_respects_stop() {
             patterns.send(PatternEvent::Stop);
             wait_for(EnginePhase::Idle).await;
         }
+        // A single immediate retry, then reverse: the plain reversal of
+        // earlier versions (resistance.rs covers the other settings).
         assert!(tracking::configure(tracking::Settings {
             output_pct: 40,
+            give_mm: 0,
+            hold_ms: 0,
+            attempts: 1,
+            after: tracking::After::Reverse,
             ..tracking::Settings::DEFAULT
         }));
         patterns.update(PatternUpdate::Sensation(0.0)).unwrap();
@@ -331,7 +337,7 @@ fn torque_yields_reverses_and_respects_stop() {
             let goal = drive.command.get();
             drive.actual.set(goal - 22.1);
             Timer::after_millis(10).await;
-            assert_eq!(drive.recovery.get(), Some((20.0, 100.0)));
+            assert_eq!(drive.recovery.get(), Some((25.0, 100.0)));
             assert!((drive.command.get() - (goal - 22.1)).abs() < 0.001);
             goal
         };
@@ -339,7 +345,7 @@ fn torque_yields_reverses_and_respects_stop() {
         while drive.recovery.get().is_some() {
             let from = drive.command.get();
             Timer::after_millis(10).await;
-            assert!((drive.command.get() - from).abs() <= 0.201);
+            assert!((drive.command.get() - from).abs() <= 0.251);
             assert_eq!(drive.torque.get(), 0.4);
         }
         assert!((drive.command.get() - goal).abs() <= 0.25);
@@ -349,10 +355,17 @@ fn torque_yields_reverses_and_respects_stop() {
         start().await;
         assert_eq!(tx.disable().await, StateResponse::Completed);
         assert!(!drive.enabled.get());
+        // Pausing holds where the rod is, without switching the motor off
         start().await;
-        assert_eq!(tx.pause().await, StateResponse::Fault);
-        assert!(!drive.enabled.get());
+        let held = drive.actual.get();
+        assert_eq!(tx.pause().await, StateResponse::Completed);
+        assert!(drive.enabled.get());
+        assert_eq!(observer.state().phase, MotionPhase::Paused);
+        assert_eq!(drive.recovery.get(), None);
+        Timer::after_millis(100).await;
+        assert!((drive.command.get() - held).abs() < 0.01);
         assert_eq!(ossm::fault::raised(), None);
+        assert_eq!(tx.disable().await, StateResponse::Completed);
         start().await;
         assert_eq!(tx.end_torque().await, StateResponse::Fault);
         assert!(!drive.enabled.get());

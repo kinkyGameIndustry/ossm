@@ -161,6 +161,40 @@ progress{width:100%;accent-color:var(--purple)}
 .faders{padding-block:0}.range{height:24px}
 }
 
+.res{background:var(--panel);border:1px solid var(--line);border-radius:19px;min-width:0}
+.reshead{width:100%;justify-content:flex-start;gap:8px;padding:0 14px 0 16px;border-radius:19px;font-size:14px;font-weight:650}
+.reshead small{margin-left:auto;color:var(--quiet);font-size:12.5px;font-weight:550}
+.reshead .ico{width:17px;color:var(--quiet);transition:transform .2s}
+.res.closed .reshead .ico{transform:rotate(-90deg)}
+.res.closed .resbody{display:none}
+.resbody{padding:0 16px 4px}
+.seg{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:3px;background:var(--elev);border-radius:12px;padding:3px;margin:2px 0 6px}
+.seg button{min-height:38px;padding:0 2px;font-size:12.5px;font-weight:650;color:var(--quiet);border-radius:9px;letter-spacing:-.2px;white-space:normal;line-height:1.1}
+.seg button[aria-pressed=true]{background:var(--purple);color:#1c103c}
+.light .seg button[aria-pressed=true]{color:white}
+.desc{color:var(--quiet);font-size:12.5px;line-height:1.35;min-height:34px}
+.res .fader,#resistancePanel .fader{padding:2px 0}
+.res .range,#resistancePanel .range{height:30px}
+.hint{color:var(--quiet);font-size:12px;font-weight:500}
+.adv{display:flex;justify-content:flex-end}
+.link{color:var(--purple);min-height:40px;padding:0 4px;margin-right:-4px}
+#resistancePanel h3{margin-top:16px}
+#resistancePanel .label{font-size:14px;font-weight:530;margin:8px 0 4px}
+.chip{padding:3px 9px;border-radius:99px;font-size:11.5px;font-weight:700;line-height:16px;background:var(--elev);color:var(--quiet);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex-shrink:1}
+.chip.give{background:#f5b342;color:#120e1c}.chip.hold{background:#5ab4ff;color:#120e1c}.chip.retry{background:#8b5cf6;color:#120e1c}
+.screen.has-res{grid-template-rows:48px 48px minmax(100px,1fr) 54px minmax(204px,36%) auto 56px 44px}
+@container screen (height < 710px){.screen.has-res{grid-template-rows:44px 48px minmax(90px,1fr) 48px minmax(192px,35%) auto 50px 44px}}
+@container screen (height < 600px) and (width <= 610px){.screen.has-res{grid-template-rows:44px 48px minmax(74px,1fr) 46px 184px auto 46px 44px}}
+@container screen (width <= 610px){.titlebar:has(#chip:not([hidden])) .time{display:none}}
+@container screen (width > 610px){
+.screen.has-res{grid-template-rows:48px 54px 1fr auto 54px 44px}
+.has-res .visual{grid-area:3/1/6/2}.has-res .res{grid-area:4/2/5/3}.has-res .actions{grid-area:5/2/6/3}.has-res .foot{grid-area:6/1/7/3}
+}
+@container screen (width > 610px) and (height < 500px){
+.screen.has-res{grid-template-rows:44px 48px minmax(184px,1fr) auto 46px}
+.has-res .foot{grid-area:1/2/2/3}
+}
+
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -176,7 +210,7 @@ progress{width:100%;accent-color:var(--purple)}
 </header>
 <nav class="tabs" aria-label="Mode"><button id="live" aria-pressed="true"></button><button id="preview" aria-pressed="false"></button></nav>
 <section class="visual" aria-label="Motion">
-<div class="titlebar"><i class="dot" id="dot"></i><span id="state">Waiting…</span><span class="time" id="period">Last 10 s</span><button class="square" id="graphs" aria-label="Enlarge graph"></button></div>
+<div class="titlebar"><i class="dot" id="dot"></i><span id="state">Waiting…</span><span class="chip" id="chip" role="status" hidden></span><span class="time" id="period">Last 10 s</span><button class="square" id="graphs" aria-label="Enlarge graph"></button></div>
 <svg viewBox="0 0 350 108" id="assembly" role="img" aria-label="Side view of the OSSM with the moving rod">
 <defs>
 <linearGradient id="chrome" x2="0" y2="1"><stop stop-color="#727787"/><stop offset=".18" stop-color="#e3e6ee"/><stop offset=".36" stop-color="#fafaff"/><stop offset=".52" stop-color="#b5bfce"/><stop offset=".75" stop-color="#798295"/><stop offset="1" stop-color="#484e61"/></linearGradient>
@@ -222,6 +256,15 @@ progress{width:100%;accent-color:var(--purple)}
 </section>
 <label class="pick" id="pick"><span>Pattern</span><strong id="patternName">Simple Stroke</strong><select id="pattern" aria-label="Pattern"></select></label>
 <div class="faders" id="faders"></div>
+<section class="res" id="res" aria-label="When it meets resistance" hidden>
+ <button class="reshead" id="resHead" aria-expanded="true" aria-controls="resBody">When it meets resistance<small id="resSummary"></small></button>
+ <div class="resbody" id="resBody">
+  <div class="seg" id="profiles" role="group" aria-label="Profile"></div>
+  <p class="desc" id="profileDesc"></p>
+  <div id="resFaders"></div>
+  <div class="adv"><button class="link" id="resistance">Advanced ›</button></div>
+ </div>
+</section>
 <div class="actions">
   <button id="ctrlBtn" class="primary">Controls</button>
   <button id="toggle" class="primary" hidden></button>
@@ -242,22 +285,30 @@ progress{width:100%;accent-color:var(--purple)}
   <button id="forget" class="secondary" hidden>Forget pairing</button>
   <button id="reset" class="secondary">Reset preview</button>
   <h3>Pattern</h3><p id="patternDesc"></p>
-  <button class="secondary" id="tracking" hidden>Torque · Force and recovery</button>
+  <button class="secondary" data-panel="resistance" id="resistanceOption" hidden>Torque · Resistance</button>
   <button class="secondary" data-panel="graphs">Motion graph</button>
   <button class="secondary" data-panel="firmware">Firmware</button>
   <button class="secondary" data-panel="debug">Debug</button>
  </div>
- <form class="inside" id="trackingPanel" hidden>
-  <p>These limits apply only to the Torque pattern, until the OSSM restarts. At a lower motor output, Torque also limits speed and acceleration.</p>
-  <label class="entry">Motor output (5–100%)<input name="output" type="number" inputmode="numeric" min="5" max="100" required></label>
-  <label class="entry">Recovery speed (5–40 mm/s)<input name="speed" type="number" inputmode="numeric" min="5" max="40" required></label>
-  <label class="entry">Recovery acceleration (50–300 mm/s²)<input name="accel" type="number" inputmode="numeric" min="50" max="300" required></label>
-  <label class="entry">Step in at position error (2–10 mm)<input name="error" type="number" inputmode="numeric" min="2" max="10" required></label>
-  <label class="entry">Reverse after stall (250–1000 ms)<input name="stall" type="number" inputmode="numeric" min="250" max="1000" required></label>
-  <p>On resistance, Torque reverses early. If the way back is blocked too, the motor stops. Check the motion before you start again.</p>
+ <div class="inside" id="resistancePanel" hidden>
+  <p>Fine-tuning for the four steps. Changing anything here switches the profile to Custom. Applies only to Torque, until the OSSM restarts.</p>
+  <h3>Give way</h3>
+  <div id="advGive"></div>
+  <h3>Retry</h3>
+  <div id="advRetry"></div>
+  <p class="label" id="rforceLabel">Retry force</p>
+  <div class="seg" id="rforce" role="group" aria-labelledby="rforceLabel"><button data-v="softer">Softer</button><button data-v="same">Same</button><button data-v="build">Build up</button></div>
+  <h3>After the last attempt</h3>
+  <div class="seg" id="after" role="group" aria-label="After the last attempt"><button data-v="shorter">Shorter stroke</button><button data-v="reverse">Reverse</button><button data-v="pause">Pause</button></div>
+  <div id="advAfter"></div>
+  <h3>Detection</h3>
+  <div id="advDetect"></div>
+  <h3>Motor</h3>
+  <div id="advMotor"></div>
+  <p>At a lower motor output, Torque also limits speed and acceleration. If the way back is blocked too, the motor stops. Check the motion before you start again.</p>
   <p id="trackingMessage" role="status"></p>
-  <button id="applyTracking" class="primary" type="submit">Apply</button>
- </form>
+  <button class="primary" id="advDone">Done</button>
+ </div>
  <form class="inside" id="accessPanel" hidden autocomplete="off">
   <p id="accessNote"></p>
   <a id="helper" href="./ossm-setup.html" download>Download pairing helper</a>

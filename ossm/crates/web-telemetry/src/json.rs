@@ -209,12 +209,46 @@ pub fn state<const N: usize>(phase: EnginePhase, state: &PatternState, out: &mut
         r#","depth":{:.3},"stroke":{:.3},"speed":{:.3},"sensation":{:.3}}}"#,
         state.depth, state.stroke, state.speed, state.sensation,
     );
-    let cfg = ossm::tracking::settings();
     out.pop();
-    let _ = write!(out,
-        r#","tracking":{{"output":{},"speed":{},"accel":{},"error":{},"stall":{}}}}}"#,
-        cfg.output_pct, cfg.speed_mm_s, cfg.acceleration_mm_s2, cfg.error_mm, cfg.stall_ms);
+    tracking(&ossm::tracking::settings(), &ossm::tracking::status(), out);
+    let _ = out.push('}');
+}
 
+/// Torque settings and where it is in handling resistance. `speed` and
+/// `stall` repeat `rspeed` and `detect` for older clients.
+fn tracking<const N: usize>(cfg: &ossm::tracking::Settings, status: &ossm::tracking::Status, out: &mut heapless::String<N>) {
+    let _ = write!(out,
+        r#","tracking":{{"output":{},"speed":{},"accel":{},"error":{},"stall":{},"give":{},"hold":{},"attempts":{},"gspeed":{},"rspeed":{},"rforce":"{}","after":"{}","creep":{},"detect":{},"phase":"{}","attempt":{},"limit":"#,
+        cfg.output_pct, cfg.retry_speed_mm_s, cfg.acceleration_mm_s2, cfg.error_mm, cfg.detect_ms,
+        cfg.give_mm, cfg.hold_ms, cfg.attempts, cfg.give_speed_mm_s, cfg.retry_speed_mm_s,
+        cfg.retry_force.name(), cfg.after.name(), cfg.creep_mm, cfg.detect_ms,
+        status.phase.name(), status.attempt);
+    let _ = match status.limit_mm {
+        Some(mm) => write!(out, "{:.1}}}", mm),
+        None => write!(out, "null}}"),
+    };
+}
+
+#[cfg(test)]
+mod tracking_tests {
+    use ossm::tracking::{After, Phase, RetryForce, Settings, Status};
+
+    #[test]
+    fn state_reports_settings_and_phase_within_the_message_size() {
+        let cfg = Settings { retry_force: RetryForce::Softer, after: After::Reverse, ..Settings::DEFAULT };
+        let status = Status { phase: Phase::Retry, attempt: 2, limit_mm: Some(123.4) };
+        let mut out: heapless::String<448> = heapless::String::new();
+        out.push_str(r#"{"type":"state","engine":"playing","pattern":15,"depth":1.000,"stroke":1.000,"speed":1.000,"sensation":-1.000"#).unwrap();
+        super::tracking(&cfg, &status, &mut out);
+        out.push('}').unwrap();
+        assert_eq!(&out[out.find(",\"tracking\"").unwrap()..],
+            r#","tracking":{"output":100,"speed":25,"accel":100,"error":6,"stall":300,"give":12,"hold":1000,"attempts":3,"gspeed":60,"rspeed":25,"rforce":"softer","after":"reverse","creep":0,"detect":300,"phase":"retry","attempt":2,"limit":123.4}}"#);
+        // Room left for the largest values
+        assert!(out.len() < 400, "{}", out.len());
+        out.clear();
+        super::tracking(&cfg, &Status::default(), &mut out);
+        assert!(out.ends_with(r#""phase":"push","attempt":0,"limit":null}"#), "{out}");
+    }
 }
 
 fn motion_phase(phase: MotionPhase) -> &'static str {

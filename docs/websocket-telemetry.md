@@ -397,6 +397,21 @@ The pattern engine. Sent when it changes, and at least once per second.
 | `stroke`    | 0..1 of the machine range, limited to `depth`. Shallowest = depth − stroke |
 | `speed`     | 0..1 of `maxVelocity`                                                   |
 | `sensation` | -1..1, meaning depends on the pattern                                   |
+| `tracking`  | Torque settings and its handling of resistance, see below. Only on boards with position feedback |
+
+`tracking` holds the settings of the `tracking` message (see [Control](#control)) and where Torque
+is in handling resistance. A change of the phase or a setting is sent right away:
+
+```json
+"tracking":{"output":100,"speed":25,"accel":100,"error":6,"stall":300,"give":12,"hold":1000,"attempts":3,"gspeed":60,"rspeed":25,"rforce":"same","after":"shorter","creep":0,"detect":300,"phase":"retry","attempt":2,"limit":null}
+```
+
+| Field | Description |
+|---|---|
+| `phase` | `push` (following the pattern), `give` (giving way), `hold` or `retry`. See [Resistance](#resistance) |
+| `attempt` | Retries started for the current resistance, 0 while pushing |
+| `limit` | Turn point of a shortened stroke in mm (same coordinates as `position` in `motion`), `null` without one |
+| `speed`, `stall` | Same as `rspeed` and `detect`, for clients made for firmware before 2.2.14 |
 
 ### `status`
 
@@ -482,10 +497,27 @@ can finish moving to and hold. See [manual control](../README.md#move-the-rod-wi
 | `{"type":"pause"}`, `{"type":"resume"}`, `{"type":"stop"}` | |
 | `{"type":"move","position":0.42}` | Move to a position (fraction of the range, 0–1) and hold it: manual control. The position is kept within the set depth and stroke (`depth - stroke` to `depth`), the range patterns move in. Stops a pattern; homes first if needed. Uses the current speed (at least 2% of the max velocity). A new position replaces the target of the move in progress right away, so the machine follows a drag smoothly (at most 10 updates per second are passed on). `play` returns to a pattern, `pause` stops following. The state then shows `"engine":"manual"` |
 | `{"type":"set","speed":0.5,"depth":0.8,"stroke":0.4,"sensation":-0.2}` | Any of these: speed, depth, stroke 0..1, sensation -1..1 (same as in `state`) |
-| `{"type":"tracking","output":100,"speed":20,"accel":100,"error":6,"stall":500}` | Apply all five limits for the current boot. Requires control, idle engine and disabled motor. The reply contains `type: tracking` and `ok`. Read the current settings from `state.tracking`. |
+| `{"type":"tracking","give":12,"hold":1000,"after":"shorter"}` | Torque settings: any of the fields below, applied right away (also while moving) until the machine restarts. A field that is present must be valid, or nothing changes. The reply is `{"type":"tracking","ok":true}` or `ok:false`. The current settings are in `state.tracking`. Older clients may send `speed` for `rspeed` and `stall` for `detect` |
 | `{"type":"update","size":1624608,"sha256":"<64 hex digits>"}` | Announce a firmware update image, see [Firmware Updates](#firmware-updates). Answer: `{"type":"update","ok":true,"token":"<32 hex digits>"}`, or `ok:false` with `reason` `motor_on`, `too_large`, `unavailable` or `unconfirmed` |
 | `{"type":"code","code":"271828"}` | Change the control code to these 6 digits (kept across restarts). Not while moving. Answer: `{"type":"code","ok":true}` or `ok:false` with `reason` |
 | `{"type":"set","acceleration":0.05}` | Acceleration limit of manual control (`move`) as a fraction of `maxAcceleration`, 0.01–1 (default 0.1). STOP still brakes with the full acceleration. Kept until the machine restarts |
+
+Settings of the `tracking` message (defaults = the viewer's "Balanced" profile):
+
+| Field | Range | Default | Meaning |
+|---|---|---|---|
+| `give` | 0–40 mm | 12 | Distance to give way against the direction of travel. 0 stays where pushed |
+| `hold` | 0–5000 ms, steps of 100 | 1000 | How long to hold before a retry |
+| `attempts` | 1–6 | 3 | Retries per resistance; 6 keeps trying |
+| `gspeed` | 10–120 mm/s | 60 | Speed while giving way |
+| `rspeed` | 5–60 mm/s | 25 | Speed of a retry; also of the catch-up after a position error and of the check after turning |
+| `rforce` | `softer`, `same`, `build` | `same` | Output of a retry: 70% of Force, Force, or from 50% up to Force (+10% every 400 ms) |
+| `after` | `shorter`, `reverse`, `pause` | `shorter` | After the last retry: turn 5 mm before the blocked point from now on, reverse, or pause the pattern |
+| `creep` | 0–10 mm | 0 | With `shorter`: move the turn point this much further each stroke until the full stroke is back |
+| `detect` | 100–1000 ms | 300 | Time without progress that counts as blocked |
+| `output` | 5–100% | 100 | Motor output ceiling of Torque |
+| `accel` | 50–300 mm/s² | 100 | Acceleration while giving way, retrying and catching up |
+| `error` | 2–10 mm | 6 | Position error that starts the check for resistance |
 
 Without control, commands are answered with `{"type":"error","message":"not in control"}`, except
 `move`, which is ignored silently (a client that just lost control may still send many).
@@ -518,14 +550,14 @@ ws.onmessage = (ev) => {
 
 ## Position feedback and recovery
 
-On the RS485 build, **Settings → Torque · Force and recovery** adjusts the drive output ceiling
-(5–100%), recovery speed (5–40 mm/s), acceleration (50–300 mm/s²), following error
-(2–10 mm) and timeout without progress (250–1000 ms). The example above shows the
-defaults applied at every restart. These settings, feedback polling and recovery
-apply only to the Torque pattern. Its output uses the lower of the pattern limit
-and the configured ceiling. Other patterns, manual control and homing are unaffected.
+On the RS485 build, the Live viewer shows **When it meets resistance** below the sliders while
+Torque is selected, with the profiles Soft, Balanced (default), Firm and Persistent, and
+**Advanced** for all the settings of the `tracking` message. Profiles are presets of the viewer: it
+sends all their values. The settings apply live, only to the Torque pattern, until the OSSM
+restarts. Torque's output uses the lower of the Force slider and the `output` ceiling. Other
+patterns, manual control and homing are unaffected: they never read the encoder.
 
-For Torque, Sensation from −100% to +100% maps to 0–100% motor output.
+For Torque, Sensation (Force) from −100% to +100% maps to 0–100% motor output.
 With effective output fraction `q` after the ceiling, the controller limits
 requested speed to `floor(50 × sqrt(q))` percent of machine speed. Normal
 acceleration is capped at `0.10 × q` of machine acceleration, with at least
@@ -546,24 +578,41 @@ to slow from the current velocity. Stop and fault handling remain independent.
 The state message reports the requested speed. The web slider and Preview
 apply the speed ceiling, while Preview uses a simplified acceleration model.
 
-Leaving Torque brakes the current move. Switching during recovery disables the
-motor and returns to idle. Torque reads the encoder before each position
-command. The extra supply current read takes place only while paused, so it
-cannot periodically delay position commands. Force at the rod is not measured.
+Torque reads the encoder before each position command. The extra supply current
+read takes place only while paused, so it cannot periodically delay position
+commands. Force at the rod is not measured: resistance is seen as a position error.
 
-When the drive falls behind, the controller suspends the trajectory and follows
-the measured position with a command lead of at most 1 mm during recovery.
-Repeated displacement resets the command to the measured position without
-resetting the progress timer. Lowering Sensation reduces the output limit during
-recovery. Recovery never raises the limit to compensate for resistance.
+### Resistance
 
-After the configured time without progress (default 500 ms), Torque shortens
-the current half-stroke. It starts the next half-stroke under the recovery
-limits and checks for up to 3 mm of travel in the opposite direction. If that
-path is blocked too, there is no room to turn or the recovery takes five seconds,
-the motor switches off. Check the mechanism before pressing Play again. No
-controller reboot is required for these stops. Stop, Pause and leaving Torque
-during recovery also disable the motor.
+When the drive falls behind by `error` mm, the controller suspends the trajectory and follows
+the measured position slowly (`rspeed`) with a command lead of at most 1 mm. Repeated
+displacement resets the command to the measured position without resetting the progress timer.
+If the rod catches up, the pattern continues. Without progress for `detect` ms, it counts as
+resistance, and Torque:
+
+1. **Gives way** `give` mm against the direction of travel at `gspeed`, within the machine range.
+2. **Holds** that position for `hold` (a push by hand moves the held position along).
+3. **Retries** towards the original target at `rspeed` with the `rforce` output, never above
+   Force and the `output` ceiling.
+4. Blocked again, it repeats 1–3 until `attempts` retries are used. When a retry reaches the
+   target, the pattern continues and the count starts again.
+5. After the last attempt, `after` decides: `shorter` keeps the pattern but turns 5 mm before
+   the blocked point (with `creep`, a little further each stroke, until the full stroke is back;
+   blocked again, a new count starts); `reverse` turns around and continues; `pause` pauses the
+   pattern like the Pause button, and Resume continues it.
+
+Resistance while retracting is handled the same way, mirrored. The drive's own speed and
+acceleration limits follow the phase (they are written when a phase starts, never during it), and
+so does the output: Force while giving way and holding, the retry force while retrying (with
+`build`, at most six writes per retry). Lowering Force applies at once in every phase; raising it
+waits for the next stroke.
+
+After turning (`shorter` or `reverse`), the next half-stroke first checks up to 3 mm of travel
+under the recovery limits. If that is blocked too, or giving way is blocked, there is no free
+direction: the motor switches off without a fault, and Start works again without a reboot. The
+same happens when a catch-up, give-way or retry takes much longer than its distance needs. Pause
+(also when the controlling app goes quiet) ends any phase at once and holds where the rod is;
+Resume continues the pattern. Stop, Home and leaving Torque during a phase switch the motor off.
 
 Invalid or out-of-range feedback and position discrepancies over 30 mm still
 latch a tracking fault. Communication failures report motor_unresponsive.
