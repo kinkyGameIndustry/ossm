@@ -1,4 +1,7 @@
 #![no_std]
+// Without an ESP chip feature (`radio`) only the protocol builds, for the host
+// tests; the GATT handling is then unused.
+#![cfg_attr(not(feature = "radio"), allow(dead_code, unused_imports))]
 
 #[cfg(test)]
 extern crate std;
@@ -18,6 +21,7 @@ pub const MAX_COMMAND_LENGTH: usize = 64;
 pub const MAX_STATE_LENGTH: usize = 128;
 pub const MAX_PATTERN_LENGTH: usize = 1024;
 
+#[cfg(feature = "radio")]
 use embassy_executor::Spawner;
 use core::cell::RefCell;
 
@@ -25,6 +29,7 @@ use embassy_futures::select::{Either, Either3, select, select3};
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Ticker, Timer};
+#[cfg(feature = "radio")]
 use esp_radio::ble::controller::BleConnector;
 use heapless::String;
 use log::{debug, error, info, warn};
@@ -34,16 +39,16 @@ use static_cell::StaticCell;
 use trouble_host::att::{AttClient, AttReq};
 use trouble_host::prelude::*;
 
-const SERVICE_UUID: Uuid = uuid!("522b443a-4f53-534d-0001-420badbabe69");
-const PRIMARY_COMMAND_UUID: Uuid = uuid!("522b443a-4f53-534d-1000-420badbabe69");
-const SPEED_KNOB_UUID: Uuid = uuid!("522b443a-4f53-534d-1010-420badbabe69");
-const CURRENT_STATE_UUID: Uuid = uuid!("522b443a-4f53-534d-2000-420badbabe69");
-const PATTERN_LIST_UUID: Uuid = uuid!("522b443a-4f53-534d-3000-420badbabe69");
-const PATTERN_DESCRIPTION_UUID: Uuid = uuid!("522b443a-4f53-534d-3010-420badbabe69");
-const WIFI_CONFIG_UUID: Uuid = uuid!("522b443a-4f53-534d-4000-420badbabe69");
-const WIFI_STATUS_UUID: Uuid = uuid!("522b443a-4f53-534d-4010-420badbabe69");
-const CONTROL_CODE_UUID: Uuid = uuid!("522b443a-4f53-534d-4020-420badbabe69");
-const ACCESS_KEY_UUID: Uuid = uuid!("522b443a-4f53-534d-4030-420badbabe69");
+pub const SERVICE_UUID: Uuid = uuid!("522b443a-4f53-534d-0001-420badbabe69");
+pub const PRIMARY_COMMAND_UUID: Uuid = uuid!("522b443a-4f53-534d-1000-420badbabe69");
+pub const SPEED_KNOB_UUID: Uuid = uuid!("522b443a-4f53-534d-1010-420badbabe69");
+pub const CURRENT_STATE_UUID: Uuid = uuid!("522b443a-4f53-534d-2000-420badbabe69");
+pub const PATTERN_LIST_UUID: Uuid = uuid!("522b443a-4f53-534d-3000-420badbabe69");
+pub const PATTERN_DESCRIPTION_UUID: Uuid = uuid!("522b443a-4f53-534d-3010-420badbabe69");
+pub const WIFI_CONFIG_UUID: Uuid = uuid!("522b443a-4f53-534d-4000-420badbabe69");
+pub const WIFI_STATUS_UUID: Uuid = uuid!("522b443a-4f53-534d-4010-420badbabe69");
+pub const CONTROL_CODE_UUID: Uuid = uuid!("522b443a-4f53-534d-4020-420badbabe69");
+pub const ACCESS_KEY_UUID: Uuid = uuid!("522b443a-4f53-534d-4030-420badbabe69");
 
 const IMPROV_SERVICE_UUID: Uuid = improv::SERVICE_UUID;
 const IMPROV_CURRENT_STATE_UUID: Uuid = improv::CURRENT_STATE_UUID;
@@ -62,6 +67,7 @@ static LAST_PATTERN: AtomicUsize = AtomicUsize::new(0);
 
 type Remote = RemoteHandle<OssmMode>;
 
+#[cfg(feature = "radio")]
 macro_rules! mk_static {
     ($t:ty, $val:expr) => {{
         static STATIC_CELL: StaticCell<$t> = StaticCell::new();
@@ -129,7 +135,9 @@ struct OssmService {
     access_key: String<{ provisioning::ACCESS_KEY_LENGTH }>,
 }
 
-fn get_all_patterns_json() -> String<MAX_PATTERN_LENGTH> {
+/// The pattern list characteristic: `[{"name":"Simple Stroke","idx":0},...]`
+/// in the engine's order (remotes select by `idx`).
+pub fn get_all_patterns_json() -> String<MAX_PATTERN_LENGTH> {
     let mut output: String<MAX_PATTERN_LENGTH> = String::new();
     output.write_char('[').ok();
     for (i, meta) in pattern_list().iter().enumerate() {
@@ -161,6 +169,7 @@ fn get_pattern_description(index: usize) -> String<MAX_PATTERN_LENGTH> {
     output
 }
 
+#[cfg(feature = "radio")]
 type BleStack = trouble_host::Stack<
     'static,
     ExternalController<BleConnector<'static>, 20>,
@@ -183,6 +192,7 @@ fn stable_address(mac: [u8; 6]) -> Address {
 }
 
 /// `mac`: the chip's MAC address, see [`stable_address`].
+#[cfg(feature = "radio")]
 pub fn start(
     spawner: &Spawner,
     connector: BleConnector<'static>,
@@ -195,7 +205,7 @@ pub fn start(
 /// Like [`start`], and lets paired remotes change the WiFi settings, see
 /// [`provisioning`]. `rng` seeds the pairing keys and must be cryptographically
 /// secure.
-#[cfg(feature = "provisioning")]
+#[cfg(all(feature = "radio", feature = "provisioning"))]
 pub fn start_with_provisioning<R: rand_core::RngCore + rand_core::CryptoRng>(
     spawner: &Spawner,
     connector: BleConnector<'static>,
@@ -212,6 +222,7 @@ pub fn start_with_provisioning<R: rand_core::RngCore + rand_core::CryptoRng>(
     });
 }
 
+#[cfg(feature = "radio")]
 fn start_with(
     spawner: &Spawner,
     connector: BleConnector<'static>,
@@ -238,6 +249,7 @@ fn start_with(
     info!("BLE remote tasks started, waiting for connection...");
 }
 
+#[cfg(feature = "radio")]
 #[embassy_executor::task]
 pub async fn ble_events_task(
     stack: &'static Stack<
@@ -358,6 +370,7 @@ pub async fn ble_events_task(
     }
 }
 
+#[cfg(feature = "radio")]
 #[embassy_executor::task]
 pub async fn ble_runner_task(
     mut runner: Runner<'static, ExternalController<BleConnector<'static>, 20>, DefaultPacketPool>,

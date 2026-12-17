@@ -9,10 +9,10 @@ modes = { path = "../modes" }
 
 embassy-sync = { version = "0.7", default-features = false }
 embassy-time = { version = "0.5.1" }
-embassy-executor = { version = "0.9.1" }
+embassy-executor = { version = "0.9.1", optional = true }
 embassy-futures = "0.1.2"
 
-esp-radio = { version = "0.17.0", default-features = false, features = [
+esp-radio = { version = "0.17.0", optional = true, default-features = false, features = [
     "ble",
     "unstable",
 ] }
@@ -31,9 +31,12 @@ portable-atomic = { version = "1", default-features = false }
 # Let remotes change the WiFi settings over an encrypted (paired) link,
 # see `provisioning`. Use `start_with_provisioning`.
 provisioning = ["trouble-host/security", "dep:rand_core"]
-esp32 = ["esp-radio/esp32"]
-esp32s2 = ["esp-radio/esp32s2"]
-esp32s3 = ["esp-radio/esp32s3"]
-esp32c2 = ["esp-radio/esp32c2"]
-esp32c3 = ["esp-radio/esp32c3"]
-esp32c6 = ["esp-radio/esp32c6"]
+# The BLE tasks; enabled by the chip features. Without them only the protocol
+# builds (pattern list, WiFi payload, Improv), e.g. for the host tests.
+radio = ["dep:esp-radio", "dep:embassy-executor"]
+esp32 = ["radio", "esp-radio/esp32"]
+esp32s2 = ["radio", "esp-radio/esp32s2"]
+esp32s3 = ["radio", "esp-radio/esp32s3"]
+esp32c2 = ["radio", "esp-radio/esp32c2"]
+esp32c3 = ["radio", "esp-radio/esp32c3"]
+esp32c6 = ["radio", "esp-radio/esp32c6"]
