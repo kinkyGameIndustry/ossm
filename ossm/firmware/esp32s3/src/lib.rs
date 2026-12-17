@@ -313,6 +313,7 @@ impl Platform for Esp32s3 {
         });
 
         ossm::platform::build_info!();
+        ossm_esp::log_clocks();
 
         // Most of the heap lives in the RAM the ROM bootloader used, which is
         // free once the app runs. That leaves room for a main stack that the
