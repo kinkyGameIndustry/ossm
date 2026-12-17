@@ -17,9 +17,13 @@ on the same network. The built-in viewer needs no separate server or cloud accou
 | [Live web interface](#the-live-viewer) | Compare movement with the expected pattern, check calibration and faults, or try a pattern in **Preview** without moving the machine. |
 | [Mouse and touch control](#move-the-rod-with-a-mouse-or-finger) | Drag the rod tip in **Live** to set a position. The firmware updates the target during motion and holds the final position. |
 | [Encrypted WebSocket](#building-apps) | Stream motion samples at 100 Hz, read machine status and build a controller using the same commands as the viewer. |
-| [M5 remote](https://github.com/kinkyGameIndustry/OSSM-M5-Remote/tree/home-wifi-channel) | Read the machine's pattern list, select patterns by name and open the viewer from a QR code. |
+| [M5 remote](https://github.com/kinkyGameIndustry/OSSM-M5-Remote/tree/home-wifi-channel) | Read the machine's pattern list, select patterns by name and open the viewer from a QR code. ⚠️ Not tested on hardware yet. |
 | 🆕 [Updates over WiFi](docs/websocket-telemetry.md#firmware-updates) | Open **Firmware** in the viewer to check for releases and install an OTA file. OSSM Streaming Tools and the example script also support Wi-Fi updates. |
 | [Status LED](#status-led-colors) | On OSSM Alt, see when Wi-Fi is connecting, setup is available or an app has control. |
+
+> [!WARNING]
+> The M5 remote firmware for this fork has not been tested on hardware yet. It builds, but
+> pairing, ESP-NOW control, home WiFi and the viewer QR code are unverified on a real remote.
 
 The optional [Tip Control app](apps/ossm-tip-control/README.md) runs on your computer.
 It uses the WebSocket for tip actions, an OBS overlay and temporary viewer controls.
