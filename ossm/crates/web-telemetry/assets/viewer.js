@@ -86,14 +86,14 @@ const ota=setupUpdates(S,send,renderControls);
 // ---- Torque: when it meets resistance ----
 // Profiles are presets of the viewer: picking one sends all of its values.
 const PROFILES = {
-  Soft: {give: 25, hold: 2000, attempts: 2, gspeed: 40, rspeed: 15, rforce: "softer", after: "reverse", creep: 0, detect: 350,
-    desc: "Backs off far and waits, tries again gently, then turns around."},
+  Soft: {give: 25, hold: 2000, attempts: 2, gspeed: 40, rspeed: 15, rforce: "same", after: "reverse", creep: 0, detect: 350,
+    desc: "Backs off far and waits, tries again slowly, then turns around."},
   Balanced: {give: 12, hold: 1000, attempts: 3, gspeed: 60, rspeed: 25, rforce: "same", after: "shorter", creep: 0, detect: 300,
     desc: "Backs off a little, waits a second, tries three times, then shortens the stroke."},
   Firm: {give: 5, hold: 400, attempts: 4, gspeed: 80, rspeed: 40, rforce: "same", after: "shorter", creep: 2, detect: 250,
     desc: "Barely backs off and returns quickly. Creeps 2 mm deeper each stroke."},
-  Persistent: {give: 8, hold: 800, attempts: 6, gspeed: 60, rspeed: 20, rforce: "build", after: "shorter", creep: 3, detect: 300,
-    desc: "Keeps trying, builds force up to the Force setting on each retry."},
+  Persistent: {give: 8, hold: 800, attempts: 6, gspeed: 60, rspeed: 20, rforce: "same", after: "shorter", creep: 3, detect: 300,
+    desc: "Keeps trying, then shortens the stroke and creeps 3 mm deeper each stroke."},
 };
 const PROFILE_KEYS = ["give", "hold", "attempts", "gspeed", "rspeed", "rforce", "after", "creep", "detect"];
 const RES_SLIDERS = {

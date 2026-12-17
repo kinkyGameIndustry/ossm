@@ -106,7 +106,7 @@ async function live(browser, fixed) {
   await click("resistance");
   await visible("resistancePanel");
   assert.equal(await text("heading"),"Torque · Advanced");
-  assert.equal(await pressed("#rforce [data-v=softer]"),"true");
+  assert.equal(await pressed("#rforce [data-v=same]"),"true");
   assert.equal(await pressed("#after [data-v=reverse]"),"true");
   await page.locator("#after [data-v=pause]").tap();
   await slide("r_output",40);
