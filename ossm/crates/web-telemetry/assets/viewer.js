@@ -49,9 +49,9 @@ label('theme','sun'); label('options','options');label('graphs','graphs');label(
 label('live','live','Live');label('preview','preview','Preview');label('stop','stop','Stop');
 $('pick').insertAdjacentHTML('afterbegin',ico('wave'));$('pick').insertAdjacentHTML('beforeend',ico('down'));
 label('debug','debug','Debug'+ico('arr'));
-const fields=[['depth','Diepte'],['stroke','Slaglengte'],['speed','Snelheid'],['sensation','Sensatie']];
+const fields=[['depth','Depth'],['stroke','Stroke'],['speed','Speed'],['sensation','Sensation']];
 for(const [id,title] of fields){
- $('faders').insertAdjacentHTML('beforeend','<div class="fader"><label class="row" for="'+id+'">'+ico(id)+title+'<output id="'+id+'Val" for="'+id+'"></output></label><div class="range"><input type="range" id="'+id+'" min="'+(id==='sensation'?-100:0)+'" max="100" aria-label="'+title+'"></div></div>');
+ $('faders').insertAdjacentHTML('beforeend','<div class="fader"><label class="row" for="'+id+'">'+ico(id)+'<span id="'+id+'Name">'+title+'</span><output id="'+id+'Val" for="'+id+'"></output></label><div class="range"><input type="range" id="'+id+'" min="'+(id==='sensation'?-100:0)+'" max="100" aria-label="'+title+'"></div></div>');
  }
 function fillRange(input){
  const pct=100*(+input.value-input.min)/Math.max(1,input.max-input.min),origin=+input.min<0?50:0;
@@ -66,7 +66,7 @@ $("theme").onclick=()=>{
   root.classList.toggle("light"); renderTheme();
   try { localStorage.setItem("ossm-theme",root.classList.contains("light")?"light":"dark"); } catch {}
 };
-const titles={tracking:"Torque · Kracht en herstel",access:"OSSM koppelen",debug:"Debug",graphs:"Bewegingsgrafiek",options:"Instellingen",firmware:"Firmware"};
+const titles={tracking:"Torque · Force and recovery",access:"Pair OSSM",debug:"Debug",graphs:"Motion graph",options:"Settings",firmware:"Firmware"};
 function openPanel(id) {
   $("heading").textContent=titles[id];
   for(const name of Object.keys(titles)) $(name+"Panel").hidden=id!==name;
@@ -94,14 +94,14 @@ function renderTracking() {
   const allowed=S.tracking && S.control && stopped && !ota.busy && !S.status.fault;
   $("applyTracking").disabled=!allowed;
   for (const input of $("trackingPanel").querySelectorAll("input")) input.disabled=!allowed;
-  if (!allowed) $("trackingMessage").textContent="Ontgrendel de bediening en druk op Stop om te wijzigen.";
-  else if ($("trackingMessage").textContent.startsWith("Ontgrendel")) $("trackingMessage").textContent="";
+  if (!allowed) $("trackingMessage").textContent="Unlock controls and press Stop to make changes.";
+  else if ($("trackingMessage").textContent.startsWith("Unlock controls and")) $("trackingMessage").textContent="";
 }
 $("trackingPanel").onsubmit=e=>{
   e.preventDefault();
   if ($("applyTracking").disabled) return;
   const values=Object.fromEntries(Array.from(new FormData(e.target), ([k,v])=>[k, Number(v)]));
-  $("trackingMessage").textContent="Bevestiging afwachten…";
+  $("trackingMessage").textContent="Waiting for confirmation…";
   send({type:"tracking",...values});
 };
 // ---- Simulation (firmware pattern code compiled to WebAssembly) ----
@@ -110,19 +110,19 @@ async function loadSim() {
   if (S.recorder || loadingSim) return;
   loadingSim = true;
   simFailed = false;
-  $("expTitle").textContent = "Simulator laden…";
-  $("stN").textContent = "Laden…";
+  $("expTitle").textContent = "Loading simulator…";
+  $("stN").textContent = "Loading…";
   try {
     const {default: initRecorder, TrajectoryRecorder} = await import("./trajectory_recorder.js");
     await initRecorder();
     S.recorder = new TrajectoryRecorder();
-    $("expTitle").textContent = "Verwacht traject";
+    $("expTitle").textContent = "Expected trajectory";
     recompute(true);
   } catch (e) {
     console.error(e);
     simFailed = true;
-    $("stN").textContent = "Niet beschikbaar";
-    $("expTitle").textContent = "Simulator niet beschikbaar";
+    $("stN").textContent = "Not available";
+    $("expTitle").textContent = "Simulator not available";
   } finally {
     loadingSim = false;
   }
@@ -134,6 +134,31 @@ function speedLimit(s, pattern) {
   if (S.info.patterns.find(p=>p.idx===pattern)?.name !== "Torque") return 100;
   return Math.floor(50*Math.sqrt(torqueOutput(s)/100)+1e-5);
 }
+// What the sensation slider (x = -100..100) does in each pattern, from
+// pattern-engine/src/patterns. scaled() mirrors PatternCtx::scale_sensation.
+const scaled = (x, min, max) => min + (max - min) * (x / 100 + 1) / 2;
+const steps = (min, max) => x => Math.max(1, Math.floor(scaled(x, min, max) + 1e-9)) + " steps";
+const ratio = x => x > 0 ? "+" + x + "% · in faster" : x < 0 ? x + "% · out faster" : "0% · even";
+const NO_EFFECT = {name: "Sensation (no effect)", inert: true};
+const SENSATION = {
+  "Torque": {name: "Force", value: x => (x + 100) / 2 + "%"},
+  "Deeper": {name: "Steps", value: steps(2, 22)},
+  "Insist": {name: "Steps", value: steps(2, 22)},
+  "Jackhammer": {name: "Steps", value: steps(2, 22)},
+  "Hammerjack": {name: "Steps", value: steps(2, 22)},
+  "Pull": {name: "Steps", value: steps(2, 22)},
+  "Push": {name: "Steps", value: steps(2, 22)},
+  "Stutter": {name: "Steps & vibration", value: steps(5, 25)},
+  "Half'n'Half": {name: "In/out speed ratio", value: ratio},
+  "Teasing Pounding": {name: "In/out speed ratio", value: ratio},
+  "Humanize": {name: "Variation", value: x => "up to " + Math.floor(scaled(x, 5, 40) + 1e-9) + "%"},
+  "Knot": {name: "Knot position", value: x => Math.round(scaled(x, 10, 90)) + "%"},
+  "Robo Stroke": {name: "Smooth ↔ robotic", value: x => Math.round(scaled(x, 0, 100)) + "%"},
+  "Stop'n'Go": {name: "Pause length", value: x => (Math.floor(scaled(x, 100, 10000) + 1e-9) / 1000).toFixed(1) + " s"},
+  "Simple Stroke": NO_EFFECT,
+  "None": NO_EFFECT,
+};
+const sensationMeta = name => SENSATION[name] || {name: "Sensation"};
 let lastKey = "";
 function recompute(force) {
   if (!S.recorder) return;
@@ -176,10 +201,10 @@ function playPauseAction() {
     case "playing":
     case "manual":
     case "homing":
-      return {type: "pause", label: "Pauze"};
+      return {type: "pause", label: "Pause"};
     case "paused":
       return S.selected != null && S.selected !== S.device.pattern
-        ? {type: "play", label: "Start"} : {type: "resume", label: "Hervat"};
+        ? {type: "play", label: "Start"} : {type: "resume", label: "Resume"};
     default:
       return null;
   }
@@ -197,11 +222,11 @@ function renderPlayPause() {
   $("forget").disabled = ota.busy || (S.control && S.status?.motor !== "disabled");
   $("ctrlBtn").hidden=!live || unlocked;
   $("ctrlBtn").disabled=ota.busy || !!S.authPending || (S.connected && !S.info.control);
-  $("ctrlBtn").textContent=ota.busy?"Update bezig…":!S.key?"OSSM koppelen":!S.connected?"Verbinden":S.info.control?"Bediening ontgrendelen":"Alleen kijken";
+  $("ctrlBtn").textContent=ota.busy?"Update in progress…":!S.key?"Pair OSSM":!S.connected?"Connect":S.info.control?"Unlock controls":"View only";
   $("toggle").hidden=live && !unlocked;
   $("toggle").disabled=live && (!action || !!S.status?.fault || !S.status);
-  const title=live ? action?.label || "Start" : S.playing ? "Pauze" : "Start";
-  label("toggle",title==="Pauze"?"pause":"play",title);
+  const title=live ? action?.label || "Start" : S.playing ? "Pause" : "Start";
+  label("toggle",title==="Pause"?"pause":"play",title);
   $("stop").hidden=!showStop;
   $("sheetStop").hidden=!unlocked || S.status?.motor==="disabled";
   label("stop","stop",live?"Stop":"Stop OSSM");
@@ -216,18 +241,26 @@ function renderControls(){
   const pattern=live && S.control && S.selected!=null?S.selected:s.pattern;
   sel.value=pattern;
   const meta=S.info.patterns.find(p=>p.idx===pattern);
-  $("patternName").textContent=meta?.name || "Patroon kiezen";
+  $("patternName").textContent=meta?.name || "Choose pattern";
   $("patternDesc").textContent=meta?.description || "";
   const locked=live && (!S.control || !S.device || ota.busy);
   sel.disabled=locked;
   const limit=live && s.engine==="manual" && S.selected==null ? 100 : speedLimit(s,pattern);
   $("speed").max=limit;
+  const feel=sensationMeta(meta?.name);
+  if($("sensationName").textContent!==feel.name){
+    $("sensationName").textContent=feel.name;
+    $("sensation").setAttribute("aria-label",feel.name);
+  }
+  $("sensation").closest(".fader").classList.toggle("inert",!!feel.inert);
   for(const k of SLIDERS){
     const input=$(k);
     input.value=s[k];input.disabled=locked || (k==="speed" && !limit);fillRange(input);
     let value=s[k]+"%";
     if(k==="speed" && limit<100) value=input.value+"% · max. "+limit+"%";
-    if(k==="sensation" && limit<100) value+=" · output "+torqueOutput(s)+"%";
+    if(k==="sensation" && feel.value) value=feel.value(s[k]);
+    // Torque: show the motor output when the tracking settings cap the force
+    if(k==="sensation" && limit<100 && torqueOutput(s)<(s[k]+100)/2) value+=" · output "+torqueOutput(s)+"%";
     if(S.units==="abs" && (k==="depth" || k==="stroke")){
       const percent=k==="depth"?s.depth:Math.min(s.depth,s.stroke);
       value=Math.round(percent*span()/100)+" mm";
@@ -236,11 +269,11 @@ function renderControls(){
   }
   $("duration").value=S.duration; $("durationV").value=S.duration+" s";fillRange($("duration"));
   $("modeNote").textContent=live
-    ? S.control?"Sleep de kop om handmatig te bewegen. Bij verbindingsverlies pauzeert de machine.":"Ontgrendel de bediening met je pincode."
-    : "Preview draait lokaal. Een lopend patroon op de machine gaat door.";
+    ? S.control?"Drag the head to move it by hand. If the connection drops, the machine pauses.":"Unlock controls with your PIN."
+    : "Preview runs locally. A pattern running on the machine keeps going.";
   $("liveCard").hidden=!live;
   $("reset").disabled=live;
-  $("period").textContent=live?"Laatste 10 s":S.duration+" s";
+  $("period").textContent=live?"Last 10 s":S.duration+" s";
   $("assembly").classList.toggle("manual",live && S.control && !ota.busy);
   for(const m of ["live","preview"]) $(m).setAttribute("aria-pressed",m===S.mode);
   for(const b of $("unitSeg").children) b.setAttribute("aria-pressed",b.dataset.v===S.units);
@@ -408,22 +441,22 @@ function showAccess(mode, message = "") {
   $("repeatRow").hidden = !change;
   $("repeatPin").required = change;
   $("remember").checked = S.remember;
-  $("pinLabel").textContent = change ? "Nieuwe pincode · 6 cijfers" : pair ? "Pincode · optioneel" : "Pincode · 6 cijfers";
-  $("accessNote").textContent = pair ? "Koppel één keer om Live te gebruiken. Dit apparaat onthoudt de sleutel." :
-    change ? "Kies 6 cijfers voor de bediening. Gebruik de nieuwe pincode ook op je andere apparaten." :
-    "Vul de pincode van je OSSM in. Je vindt deze ook via de koppelhulp of de M5.";
-  $("accessSubmit").textContent = pair ? "Koppelen" : change ? "Pincode opslaan" : "Ontgrendelen";
+  $("pinLabel").textContent = change ? "New PIN · 6 digits" : pair ? "PIN · optional" : "PIN · 6 digits";
+  $("accessNote").textContent = pair ? "Pair once to use Live. This device remembers the key." :
+    change ? "Choose 6 digits for the controls. Use the new PIN on your other devices too." :
+    "Enter the PIN of your OSSM. You can also find it with the pairing helper or on the M5.";
+  $("accessSubmit").textContent = pair ? "Pair" : change ? "Save PIN" : "Unlock";
   $("accessSubmit").disabled = !!S.pendingPin || S.authPending;
   $("accessMessage").textContent = message;
   openPanel("access");
-  $("heading").textContent = pair ? "OSSM koppelen" : change ? "Kies je eigen pincode" : "Bediening ontgrendelen";
+  $("heading").textContent = pair ? "Pair OSSM" : change ? "Choose your own PIN" : "Unlock controls";
   if (!pair) $("pin").focus();
 }
 $("sheet").addEventListener("close", () => $("accessPanel").reset());
 $("access").onclick = () => showAccess("pair");
 $("changePin").onclick = () => showAccess("change");
 $("forget").onclick = () => {
-  if (!confirm("De sleutel en pincode van deze OSSM uit deze browser verwijderen? Je moet daarna opnieuw koppelen.")) return;
+  if (!confirm("Remove the key and PIN of this OSSM from this browser? You will need to pair again.")) return;
   forgetAccess();
   location.reload();
 };
@@ -436,7 +469,7 @@ $("accessPanel").onsubmit = event => {
     const link = new URLSearchParams(value.split("#")[1] || "");
     const keyText = link.get("key") || value;
     const key = decodeKey(keyText);
-    if (!key) return error("Controleer de koppellink of de toegangssleutel.");
+    if (!key) return error("Check the pairing link or access key.");
     S.key = key;
     S.keyText = keyText;
     S.code = pin || (validPin(link.get("code")) ? link.get("code") : null);
@@ -446,7 +479,7 @@ $("accessPanel").onsubmit = event => {
     $("sheet").close();
     connect();
   } else if (S.accessMode === "unlock") {
-    if (!S.connected) return error("Wacht tot de OSSM weer verbonden is.");
+    if (!S.connected) return error("Wait until the OSSM is connected again.");
     if (S.control || S.authPending) return;
     S.code = pin;
     S.remember = $("remember").checked;
@@ -454,12 +487,12 @@ $("accessPanel").onsubmit = event => {
     S.authRetries = 0;
     authenticate();
   } else if (S.accessMode === "change") {
-    if (pin !== $("repeatPin").value) return error("De pincodes komen niet overeen.");
-    if (!S.control || !S.connected || !S.info.codeChange || ota.busy) return error("Ontgrendel eerst de bediening.");
+    if (pin !== $("repeatPin").value) return error("The PINs do not match.");
+    if (!S.control || !S.connected || !S.info.codeChange || ota.busy) return error("Unlock controls first.");
     if (S.pendingPin) return;
     S.pendingPin = {pin, remember: $("remember").checked};
     $("accessSubmit").disabled = true;
-    $("accessMessage").textContent = "Opslaan…";
+    $("accessMessage").textContent = "Saving…";
     send({type:"code",code:pin});
   }
 };
@@ -476,16 +509,16 @@ function pinReply(m) {
   $("accessSubmit").disabled = false;
   if (m.ok) {
     $("sheet").close();
-    setConn("Pincode opgeslagen", true);
+    setConn("PIN saved", true);
     setTimeout(() => {
-      if (S.connected && $("conn").textContent === "Pincode opgeslagen") setConn("Verbonden", true);
+      if (S.connected && $("conn").textContent === "PIN saved") setConn("Connected", true);
     }, 2500);
   } else {
     $("accessMessage").textContent = {
-      fixed:"De pincode ligt vast in deze firmware.", moving:"Stop de OSSM voordat je de pincode wijzigt.",
-      disconnected:"Verbinding verbroken. Controleer bij het opnieuw koppelen welke pincode is opgeslagen.",
-      store_failed:"Opslaan op de OSSM mislukt.", invalid:"Gebruik precies 6 cijfers."
-    }[m.reason] || "De pincode kon niet worden gewijzigd.";
+      fixed:"The PIN is fixed in this firmware.", moving:"Stop the OSSM before you change the PIN.",
+      disconnected:"Connection lost. When you pair again, check which PIN was saved.",
+      store_failed:"Saving on the OSSM failed.", invalid:"Use exactly 6 digits."
+    }[m.reason] || "The PIN could not be changed.";
   }
 }
 $("duration").oninput = e => { S.duration = +e.target.value; renderControls(); recompute(); };
@@ -498,15 +531,15 @@ let reconnect;
 function connect() {
   clearTimeout(reconnect);
   if (!S.key) {
-    setConn("Niet gekoppeld", false);
+    setConn("Not paired", false);
     showAccess("pair");
     return;
   }
-  setConn("Verbinden…", false);
+  setConn("Connecting…", false);
   const ws = new WebSocket(`ws://${location.host}/ws`);
   ws.binaryType = "arraybuffer";
   S.ws = ws; S.session = null;
-  ws.onopen = () => setConn("Verbinden…", false);
+  ws.onopen = () => setConn("Connecting…", false);
   ws.onclose = ev => {
     clearTimeout(S.authTimer);
     S.authPending = false;
@@ -519,8 +552,8 @@ function connect() {
     if (ev.code === 4001) {
       forgetAccess();
       renderPlayPause();
-      setConn("Niet gekoppeld", false);
-      showAccess("pair", "Deze toegangssleutel past niet bij de OSSM.");
+      setConn("Not paired", false);
+      showAccess("pair", "This access key does not match the OSSM.");
       return;
     }
     setConn("Offline", false);
@@ -542,7 +575,7 @@ function connect() {
 }
 function handle(m) {
     if (m.type === "hello") {
-      S.connected = true; setConn("Verbonden", true);
+      S.connected = true; setConn("Connected", true);
       try {
         if (localStorage.getItem("ossm-key") !== S.keyText) localStorage.removeItem("ossm-code");
         localStorage.setItem("ossm-key", S.keyText);
@@ -550,7 +583,7 @@ function handle(m) {
       S.info = m; $("stFw").textContent = `protocol ${m.protocol}`; renderControls(); recompute(true);
       S.authRetries = 3; authenticate();
     } else if (m.type === "tracking") {
-      $("trackingMessage").textContent=m.ok?"Toegepast tot de volgende herstart.":"Stop de motor en probeer opnieuw.";
+      $("trackingMessage").textContent=m.ok?"Applied until the next restart.":"Stop the motor and try again.";
     } else if (m.type === "update") {
       ota.reply(m);
     } else if (m.type === "code") {
@@ -573,13 +606,13 @@ function handle(m) {
         if (m.reason === "code") { S.remember = false; rememberPin(); }
         S.code = null; S.codeRemembered = false; setControl(false);
         // A remembered code that meets another controlling page just leaves this one watching
-        if (!quiet) showAccess("unlock", {code: "Onjuiste pincode.", busy: "Een andere app heeft de bediening.", disabled: "Bediening uitgeschakeld."}[m.reason] || "Bediening geweigerd.");
+        if (!quiet) showAccess("unlock", {code: "Wrong PIN.", busy: "Another app has control.", disabled: "Controls are disabled."}[m.reason] || "Control refused.");
       }
     } else if (m.type === "control" && m.state === "lost") {
       // The machine stopped: take control back so the buttons stay, but do not restart it
       pinReply({ok:false});
       setControl(false);
-      S.notice = "Verbinding onderbroken";
+      S.notice = "Connection interrupted";
       renderControls();
       S.authRetries = 3; authenticate();
     } else if (m.type === "error") {
@@ -627,7 +660,7 @@ function handle(m) {
 }
 const MOTOR = {disabled: "Off", enabled: "On", ready: "Ready", moving: "Moving", stopping: "Stopping", paused: "Paused"};
 const HOMING = {not_homed: "Not calibrated", homing: "Calibrating…", homed: "Calibrated", failed: "Calibration failed"};
-const FAULT = {tracking:"Volgfout · controleer de motor en herstart", motor_unresponsive: "Motor reageert niet", motor_power_cycle: "Herstart de motor", board_setup: "Bordfout"};
+const FAULT = {tracking:"Tracking fault · check the motor and restart", motor_unresponsive: "Motor not responding", motor_power_cycle: "Restart the motor", board_setup: "Board fault"};
 function renderStatus() {
   const m = S.status, set = (id, text, cls = "") => { $(id).textContent = text; $(id).className = cls; };
   if (!m) {
@@ -645,7 +678,7 @@ function renderStatus() {
   set("stMeasured", lm?.measured != null ? ((lm.measured-S.info.minPosition).toFixed(1)+" mm") : "–");
   set("stError", lm?.errorMm != null ? (lm.errorMm.toFixed(1)+" mm") : "–");
   set("stAmps", lm?.currentA != null ? (lm.currentA.toFixed(2)+" A") : "–");
-  set("stRecovery", m.fault==="tracking" ? "Geblokkeerd" : lm?.recovering ? "Actief" : "Inactief");
+  set("stRecovery", m.fault==="tracking" ? "Blocked" : lm?.recovering ? "Active" : "Inactive");
   set("stPos", lm ? `${(lm.position - S.info.minPosition).toFixed(1)} mm` : "–");
   const duration = s => s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor(s / 60) % 60} min` : `${Math.floor(s / 60)} min ${s % 60} s`;
   set("stUptime", duration(m.uptime));
@@ -864,7 +897,7 @@ function frame() {
   let pos=S.info.minPosition, cursor;
   const expected=i=>({t:e.t[i],p:e.p[i],v:e.v[i],a:e.a[i]});
   const engine=S.device?.engine;
-  const states={playing:"In beweging",paused:"Gepauzeerd",ready:"Gereed",homing:"Kalibreren…",idle:"Gestopt",manual:"Handmatig"};
+  const states={playing:"Moving",paused:"Paused",ready:"Ready",homing:"Calibrating…",idle:"Stopped",manual:"Manual"};
   let state;
   if(live) {
     const L=S.live;
@@ -876,20 +909,20 @@ function frame() {
     if(n) pos=interp(end,i=>L[i].t,i=>L[i].p,L.length);
     overview(n,i=>L[i],start,end);
     if(expanded)drawChart($("liveChart"),n,i=>L[i],start,end,end/1000);
-    state=!S.connected?"Offline":S.notice || states[engine] || "Wachten…";
+    state=!S.connected?"Offline":S.notice || states[engine] || "Waiting…";
   } else {
-    state=S.playing?"Preview actief":"Preview gepauzeerd";
+    state=S.playing?"Preview running":"Preview paused";
     if(e?.n){
       const total=e.t[e.n-1];
       if(S.playing && total) S.playT=(S.playT+dt)%total;
       cursor=S.playT;
       pos=interp(cursor,i=>e.t[i],i=>e.p[i],e.n);
       overview(e.n,expected,0,total,{t:cursor,p:pos});
-    } else state=simFailed?"Tik op Preview om opnieuw te laden":"Preview laden…";
-    if(engine==="playing" || engine==="manual" || engine==="homing") state="OSSM actief";
+    } else state=simFailed?"Tap Preview to reload":"Loading preview…";
+    if(engine==="playing" || engine==="manual" || engine==="homing") state="OSSM active";
   }
-  if(live && S.lastMotion?.recovering) state="Torque · Begrensd volgen";
-  if(S.status?.fault) state=FAULT[S.status.fault] || "Motorfout";
+  if(live && S.lastMotion?.recovering) state="Torque · Limited tracking";
+  if(S.status?.fault) state=FAULT[S.status.fault] || "Motor fault";
   if($("state").textContent!==state) $("state").textContent=state;
   $("dot").style.background=S.status?.fault?"var(--red)":(live?S.connected:S.playing)?"var(--green)":"var(--quiet)";
   drawMachine(pos);

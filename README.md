@@ -179,19 +179,19 @@ channel 1. It retries the saved network every two minutes while stationary.
 
 1. On the same network, open [http://ossm.local/](http://ossm.local/). If the name does
    not resolve, use the IP address shown by the remote or serial log.
-2. Use **Koppelhulp downloaden** to [pair over USB or Bluetooth](docs/web-flashing.md#pair-after-flashing),
+2. Use **Download pairing helper** to [pair over USB or Bluetooth](docs/web-flashing.md#pair-after-flashing),
    scan the M5 remote's viewer QR code, or paste the private link or key.
    **Live** shows the rod and the last ten seconds of motion. Expand the chart to see the
    expected trajectory. **Preview** simulates a pattern locally. Switching to Preview leaves
    any running motion on the machine active.
-3. Choose **Live → Bediening ontgrendelen** (unlock controls) and enter the six-digit
-   control code if needed. When stopped, choose **Instellingen → Pincode wijzigen** to set your own PIN.
-   Use **Start**, **Pauze** (pause) or **Hervat** (resume) and the separate
+3. Choose **Live → Unlock controls** and enter the six-digit
+   control code if needed. When stopped, choose **Settings → Change PIN** to set your own PIN.
+   Use **Start**, **Pause** or **Resume** and the separate
    **Stop** button. Changes to the four sliders in Live apply to the machine.
 4. Open **Debug** for machine status, calibration and telemetry. The **Firmware** button
    shows the installed version and opens [Wi-Fi updates](docs/websocket-telemetry.md#firmware-updates).
 
-**Missing buttons?** Check that the page says **Verbonden** (connected) and **Live** is selected.
+**Missing buttons?** Check that the page says **Connected** and **Live** is selected.
 A connected viewer can be read-only. If another tab or Tip Control owns the session,
 release control there first. See [access and control codes](#security).
 
@@ -206,7 +206,7 @@ start homing. Check the travel path and settings before touching the drawing.
    and stroke sets how far back you can move. For example, 70% depth and 30% stroke
    give a range of 40–70% of travel.
 3. Release to send the final target. The machine can finish moving to it and hold there.
-   **Pauze** interrupts motion while keeping calibration. **Start** starts the selected
+   **Pause** interrupts motion while keeping calibration. **Start** starts the selected
    pattern. **Stop** disables the motor and the next start requires homing.
 
 <img src="docs/images/websocket-telemetry/6-phone.png" alt="Touch controls in Live" width="300">
@@ -227,7 +227,7 @@ control can change the code.
 
 Keep the QR code, logs and keys private. The viewer remembers the accepted key. When
 entering a PIN you can choose to remember it too. Existing M5 links with a PIN still
-enable automatic control on reload. Use **Instellingen → Koppeling vergeten** to clear
+enable automatic control on reload. Use **Settings → Forget pairing** to clear
 this browser's credentials. Use a trusted local network because the viewer loads over HTTP.
 See [security and credential handling](docs/websocket-telemetry.md#security).
 

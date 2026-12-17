@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="nl">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -57,6 +57,7 @@ background:var(--surface);color:var(--ink);box-shadow:0 0 0 1px #8c82ae40,0 6px 
 .pick:focus-within{outline:2px solid var(--purple)}
 .faders{background:var(--panel);border:1px solid var(--line);border-radius:19px;padding:5px 16px;display:grid;grid-template-rows:repeat(4,1fr);gap:0}
 .fader{position:relative;display:flex;align-items:start;flex-direction:column;justify-content:center;min-height:0;gap:0}
+.fader.inert{opacity:.45}
 .row{width:100%;font-size:14px;gap:8px;font-weight:530;line-height:20px;pointer-events:none}
 .row .ico{color:var(--quiet);width:17px;height:17px}
 output{color:var(--purple);font-size:14px;font-weight:670;margin-left:auto}
@@ -169,14 +170,14 @@ progress{width:100%;accent-color:var(--purple)}
 <div class="screen" id="screen">
 <header class="top">
 <div class="brand"><svg viewBox="0 0 36 28" aria-hidden="true"><path d="M3 16v-4m7 11V5m8 21V2m8 19V7m7 10v-6" fill="none" stroke="currentColor" stroke-width="4.5" stroke-linecap="round" transform="translate(2 0) skewX(-9)"/></svg>OSSM</div>
-<span class="status" id="conn" role="status">Verbinden…</span>
-<button class="square" id="theme" aria-label="Wissel kleurthema"></button>
-<button class="square" id="options" aria-label="Instellingen"></button>
+<span class="status" id="conn" role="status">Connecting…</span>
+<button class="square" id="theme" aria-label="Toggle color theme"></button>
+<button class="square" id="options" aria-label="Settings"></button>
 </header>
-<nav class="tabs" aria-label="Modus"><button id="live" aria-pressed="true"></button><button id="preview" aria-pressed="false"></button></nav>
-<section class="visual" aria-label="Beweging">
-<div class="titlebar"><i class="dot" id="dot"></i><span id="state">Wachten…</span><span class="time" id="period">Laatste 10 s</span><button class="square" id="graphs" aria-label="Grafiek vergroten"></button></div>
-<svg viewBox="0 0 350 108" id="assembly" role="img" aria-label="Zijaanzicht van de OSSM met bewegende stang">
+<nav class="tabs" aria-label="Mode"><button id="live" aria-pressed="true"></button><button id="preview" aria-pressed="false"></button></nav>
+<section class="visual" aria-label="Motion">
+<div class="titlebar"><i class="dot" id="dot"></i><span id="state">Waiting…</span><span class="time" id="period">Last 10 s</span><button class="square" id="graphs" aria-label="Enlarge graph"></button></div>
+<svg viewBox="0 0 350 108" id="assembly" role="img" aria-label="Side view of the OSSM with the moving rod">
 <defs>
 <linearGradient id="chrome" x2="0" y2="1"><stop stop-color="#727787"/><stop offset=".18" stop-color="#e3e6ee"/><stop offset=".36" stop-color="#fafaff"/><stop offset=".52" stop-color="#b5bfce"/><stop offset=".75" stop-color="#798295"/><stop offset="1" stop-color="#484e61"/></linearGradient>
 <linearGradient id="housing" x2=".15" y2="1"><stop stop-color="#e0cdff"/><stop offset=".055" stop-color="#b590ff"/><stop offset=".34" stop-color="#9260f4"/><stop offset=".83" stop-color="#7338cf"/><stop offset="1" stop-color="#46198b"/></linearGradient>
@@ -217,70 +218,70 @@ progress{width:100%;accent-color:var(--purple)}
 <rect x="278" y="16" width="10" height="4" rx="2" fill="#321e58"/><rect x="279" y="17" width="8" height="2" rx="1" fill="#45ffcb"/>
 </g>
 </svg>
-<canvas class="plot" id="plot" aria-label="Bewegingsgrafiek"></canvas>
+<canvas class="plot" id="plot" aria-label="Motion graph"></canvas>
 </section>
-<label class="pick" id="pick"><span>Patroon</span><strong id="patternName">Simple Stroke</strong><select id="pattern" aria-label="Patroon"></select></label>
+<label class="pick" id="pick"><span>Pattern</span><strong id="patternName">Simple Stroke</strong><select id="pattern" aria-label="Pattern"></select></label>
 <div class="faders" id="faders"></div>
 <div class="actions">
-  <button id="ctrlBtn" class="primary">Bediening</button>
+  <button id="ctrlBtn" class="primary">Controls</button>
   <button id="toggle" class="primary" hidden></button>
   <button id="stop" hidden></button>
 </div>
 <footer class="foot"><button id="firmware"></button><button id="debug"></button></footer>
 </div>
 <dialog class="sheet" id="sheet" aria-labelledby="heading">
- <div class="heading"><h2 id="heading"></h2><button class="square" id="close" aria-label="Sluiten"></button></div>
+ <div class="heading"><h2 id="heading"></h2><button class="square" id="close" aria-label="Close"></button></div>
  <div class="inside" id="optionsPanel" hidden>
-  <h3>Diepte en slaglengte</h3>
-  <div class="tabs" id="unitSeg"><button data-v="rel">Procent</button><button data-v="abs">Millimeter</button></div>
-  <h3>Bediening</h3>
+  <h3>Depth and stroke</h3>
+  <div class="tabs" id="unitSeg"><button data-v="rel">Percent</button><button data-v="abs">Millimeters</button></div>
+  <h3>Controls</h3>
   <p id="modeNote"></p>
-  <p id="fixedPin" hidden>Deze firmware ondersteunt geen eigen pincode.</p>
-  <button id="changePin" class="secondary" hidden>Pincode wijzigen</button>
-  <button id="access" class="secondary">OSSM koppelen</button>
-  <button id="forget" class="secondary" hidden>Koppeling vergeten</button>
-  <button id="reset" class="secondary">Preview herstellen</button>
-  <h3>Patroon</h3><p id="patternDesc"></p>
-  <button class="secondary" id="tracking" hidden>Torque · Kracht en herstel</button>
-  <button class="secondary" data-panel="graphs">Bewegingsgrafiek</button>
+  <p id="fixedPin" hidden>This firmware does not support a custom PIN.</p>
+  <button id="changePin" class="secondary" hidden>Change PIN</button>
+  <button id="access" class="secondary">Pair OSSM</button>
+  <button id="forget" class="secondary" hidden>Forget pairing</button>
+  <button id="reset" class="secondary">Reset preview</button>
+  <h3>Pattern</h3><p id="patternDesc"></p>
+  <button class="secondary" id="tracking" hidden>Torque · Force and recovery</button>
+  <button class="secondary" data-panel="graphs">Motion graph</button>
   <button class="secondary" data-panel="firmware">Firmware</button>
   <button class="secondary" data-panel="debug">Debug</button>
  </div>
  <form class="inside" id="trackingPanel" hidden>
-  <p>Deze limieten gelden alleen voor het patroon Torque, tot de OSSM herstart. Bij lagere motoroutput begrenst Torque ook de snelheid en versnelling.</p>
-  <label class="entry">Motoroutput (5–100%)<input name="output" type="number" inputmode="numeric" min="5" max="100" required></label>
-  <label class="entry">Herstelsnelheid (5–40 mm/s)<input name="speed" type="number" inputmode="numeric" min="5" max="40" required></label>
-  <label class="entry">Herstelversnelling (50–300 mm/s²)<input name="accel" type="number" inputmode="numeric" min="50" max="300" required></label>
-  <label class="entry">Ingrijpen bij afwijking (2–10 mm)<input name="error" type="number" inputmode="numeric" min="2" max="10" required></label>
-  <label class="entry">Omkeren na stilstand (250–1000 ms)<input name="stall" type="number" inputmode="numeric" min="250" max="1000" required></label>
-  <p>Bij weerstand keert Torque eerder om. Zit ook de terugweg vast, dan stopt de motor. Controleer de beweging voordat je opnieuw start.</p>
+  <p>These limits apply only to the Torque pattern, until the OSSM restarts. At a lower motor output, Torque also limits speed and acceleration.</p>
+  <label class="entry">Motor output (5–100%)<input name="output" type="number" inputmode="numeric" min="5" max="100" required></label>
+  <label class="entry">Recovery speed (5–40 mm/s)<input name="speed" type="number" inputmode="numeric" min="5" max="40" required></label>
+  <label class="entry">Recovery acceleration (50–300 mm/s²)<input name="accel" type="number" inputmode="numeric" min="50" max="300" required></label>
+  <label class="entry">Step in at position error (2–10 mm)<input name="error" type="number" inputmode="numeric" min="2" max="10" required></label>
+  <label class="entry">Reverse after stall (250–1000 ms)<input name="stall" type="number" inputmode="numeric" min="250" max="1000" required></label>
+  <p>On resistance, Torque reverses early. If the way back is blocked too, the motor stops. Check the motion before you start again.</p>
   <p id="trackingMessage" role="status"></p>
-  <button id="applyTracking" class="primary" type="submit">Toepassen</button>
+  <button id="applyTracking" class="primary" type="submit">Apply</button>
  </form>
  <form class="inside" id="accessPanel" hidden autocomplete="off">
   <p id="accessNote"></p>
-  <a id="helper" href="./ossm-setup.html" download>Koppelhulp downloaden</a>
+  <a id="helper" href="./ossm-setup.html" download>Download pairing helper</a>
   <div id="pairFields">
-   <p>Open het gedownloade bestand in Chrome of Edge en kies USB of Bluetooth. Je kunt ook de QR-code van de M5 scannen.</p>
-   <label class="entry">Of plak je koppellink of toegangssleutel<input id="accessKey" type="password" autocomplete="off" spellcheck="false" autocapitalize="off"></label>
+   <p>Open the downloaded file in Chrome or Edge and choose USB or Bluetooth. You can also scan the QR code on the M5.</p>
+   <label class="entry">Or paste your pairing link or access key<input id="accessKey" type="password" autocomplete="off" spellcheck="false" autocapitalize="off"></label>
   </div>
   <label class="entry"><span id="pinLabel"></span><input id="pin" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off"></label>
-  <label class="entry" id="repeatRow">Herhaal pincode<input id="repeatPin" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off"></label>
-  <label id="rememberRow"><input type="checkbox" id="remember">Ook de pincode onthouden op dit apparaat</label>
+  <label class="entry" id="repeatRow">Repeat PIN<input id="repeatPin" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off"></label>
+  <label id="rememberRow"><input type="checkbox" id="remember">Also remember the PIN on this device</label>
   <p id="accessMessage" role="status"></p>
   <button class="primary" id="accessSubmit" type="submit"></button>
  </form>
  <div class="inside" id="graphsPanel" hidden>
   <div class="series">
-   <label><input type="checkbox" data-s="p" checked> Positie</label>
-   <label><input type="checkbox" data-s="v"> Snelheid</label>
-   <label><input type="checkbox" data-s="a"> Versnelling</label>
+   <label><input type="checkbox" data-s="p" checked> Position</label>
+   <label><input type="checkbox" data-s="v"> Velocity</label>
+   <label><input type="checkbox" data-s="a"> Acceleration</label>
   </div>
-  <div id="liveCard"><h3>Live · laatste 10 s</h3><canvas id="liveChart"></canvas></div>
-  <h3 id="expTitle">Verwacht traject</h3><canvas id="expChart"></canvas>
+  <div id="liveCard"><h3>Live · last 10 s</h3><canvas id="liveChart"></canvas></div>
+  <h3 id="expTitle">Expected trajectory</h3><canvas id="expChart"></canvas>
  </div>
  <div class="inside" id="debugPanel" hidden>
-  <h3>Beweging</h3>
+  <h3>Motion</h3>
   <label class="row" for="duration">Duration <output id="durationV" for="duration"></output></label>
   <input id="duration" type="range" min="2" max="60" value="20">
   <div class="stats">
@@ -296,11 +297,11 @@ progress{width:100%;accent-color:var(--purple)}
       <span>Calibration</span><span id="stHoming">–</span>
       <span>Fault</span><span id="stFault">–</span>
       <span>Torque limit</span><span id="stTorque">–</span>
-      <span>Aangestuurd</span><span id="stPos">–</span>
-      <span>Gemeten positie</span><span id="stMeasured">–</span>
-      <span>Positieverschil</span><span id="stError">–</span>
-      <span>Motorstroom (pauze)</span><span id="stAmps">–</span>
-      <span>Herstel</span><span id="stRecovery">–</span>
+      <span>Commanded</span><span id="stPos">–</span>
+      <span>Measured position</span><span id="stMeasured">–</span>
+      <span>Position error</span><span id="stError">–</span>
+      <span>Motor current (paused)</span><span id="stAmps">–</span>
+      <span>Recovery</span><span id="stRecovery">–</span>
       <span>Uptime</span><span id="stUptime">–</span>
       <span>Last restart</span><span id="stReset">–</span>
       <span>Free memory</span><span id="stHeap">–</span>
@@ -311,14 +312,14 @@ progress{width:100%;accent-color:var(--purple)}
  </div>
  <div class="inside" id="firmwarePanel" hidden>
   <p id="board"></p>
-  <button class="primary" id="check">Controleer op updates</button>
+  <button class="primary" id="check">Check for updates</button>
   <p id="release" aria-live="polite"></p>
-  <a id="download" target="_blank" rel="noopener noreferrer" hidden>OTA-bestand downloaden</a>
-  <h3>Via wifi installeren</h3>
-  <p>Kies een vertrouwd OTA-bestand voor dit bord. De motor stopt en de machine start opnieuw. Laat de voeding aan.</p>
+  <a id="download" target="_blank" rel="noopener noreferrer" hidden>Download OTA file</a>
+  <h3>Install over Wi-Fi</h3>
+  <p>Choose a trusted OTA file for this board. The motor stops and the machine restarts. Keep the power on.</p>
   <input id="file" type="file" accept=".bin">
   <p class="notice" role="status" id="updateStatus"></p>
-  <button id="install" class="primary" disabled>Stop en installeer OTA-update</button>
+  <button id="install" class="primary" disabled>Stop and install OTA update</button>
  </div>
  <button id="sheetStop" class="danger" hidden>Stop OSSM</button>
 </dialog>

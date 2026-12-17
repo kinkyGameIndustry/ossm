@@ -48,23 +48,23 @@ once, as described above. It brings a new partition table with two firmware slot
 
 ## Pair after flashing
 
-In Live, use **Koppelhulp downloaden** on the pairing screen or
+In Live, use **Download pairing helper** on the pairing screen or
 download [ossm-setup.html](https://github.com/kinkyGameIndustry/ossm/releases/download/v2.2.7/ossm-setup.html) from the release. Open the saved file in Chrome or Edge.
 The helper is separate from the Espressif flasher and works before Wi-Fi is configured.
 
-1. Keep the motor stationary. Pick **Koppelen via Bluetooth** while the OSSM is
-   advertising and accept the pairing request. Under **Wifi instellen via Bluetooth**,
+1. Keep the motor stationary. Pick **Pair via Bluetooth** while the OSSM is
+   advertising and accept the pairing request. Under **Set up Wi-Fi via Bluetooth**,
    enter your network details if needed. This uses the paired OSSM service.
-   Alternatively, close the flasher and any serial console, choose **Uitlezen via USB**,
+   Alternatively, close the flasher and any serial console, choose **Read via USB**,
    select the controller and briefly press RESET when prompted. USB users can set up
    Wi-Fi with [Improv](#set-up-wi-fi-from-a-phone-with-improv-via-ble).
-2. The helper reads the device's existing key and six-digit PIN. Expand **Huidige
-   pincode tonen** to see it. Once the OSSM has restarted on your network, choose
+2. The helper reads the device's existing key and six-digit PIN. Expand **Show current
+   PIN** to see it. Once the OSSM has restarted on your network, choose
    **Open OSSM Live** on the same network. Only use this with your own trusted
    `ossm.local`. The private link contains both credentials in the URL fragment.
 3. On the new viewer, choose a six-digit PIN and repeat it, or close the dialog
-   to keep the current PIN. You can change it later under **Instellingen → Pincode
-   wijzigen** while in control and stationary. Update the PIN in your other apps too.
+   to keep the current PIN. You can change it later under **Settings → Change
+   PIN** while in control and stationary. Update the PIN in your other apps too.
    A firmware build with a fixed PIN does not offer this step.
 
 The helper never sends a motion command. It does request control when you open Live.
@@ -77,7 +77,7 @@ procedure below remains available, including when you need to open the viewer by
 2. After successful setup, let the firmware save its settings and restart. Open
    [ossm.local](http://ossm.local/) from the same network. Use the IP address from the
    serial startup log if the local name does not resolve.
-3. Enter the WebSocket access key. To operate the OSSM, choose **Live → Bediening ontgrendelen** (unlock controls)
+3. Enter the WebSocket access key. To operate the OSSM, choose **Live → Unlock controls**
    and enter the six-digit control code. Read both as below, or use a compatible M5 viewer
    QR code. Keep those credentials private.
 

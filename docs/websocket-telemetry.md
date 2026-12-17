@@ -166,7 +166,7 @@ across restarts. To get it:
 
 The viewer remembers the key after a successful encrypted handshake and removes the
 fragment from the address bar. The pairing helper leaves PIN storage off by default.
-Direct M5 links with a PIN retain automatic sign-in. **Instellingen → Koppeling vergeten**
+Direct M5 links with a PIN retain automatic sign-in. **Settings → Forget pairing**
 clears both credentials in this browser without changing the machine. To rotate the
 key, erase the flash (`espflash
 erase-flash`) and flash again, or build with another `OSSM_WS_KEY`.
@@ -231,21 +231,23 @@ position  109.5 mm  velocity   227.2 mm/s  target  154.0 mm  (moving)
 ## Live Viewer
 
 Open [ossm.local](http://ossm.local/) or use the IP address on the remote or serial log.
-The screenshots show the simulator. The viewer controls are in Dutch.
+The screenshots show the simulator and an earlier Dutch version of the viewer.
 
 ### 1. Live
 
 **Live** shows the machine, stroke range and the last ten seconds of motion. Unlock the
 controls to change the pattern or settings. Open **Debug** to inspect the machine status,
-peak velocity, acceleration and sample rate.
+peak velocity, acceleration and sample rate. The fourth slider is named after what
+Sensation does in the selected pattern, for example **Force** (Torque), **Steps** (Deeper),
+**Pause length** (Stop'n'Go). In Simple Stroke it has no effect and appears dimmed.
 
 ![Live mode](images/websocket-telemetry/1-live.png)
 
 ### 2. Units And Series
 
-Open the settings icon and choose **Procent** or **Millimeter** for depth and stroke.
-Expand the motion chart to compare the live and expected trajectories. Select **Positie**
-(position), **Snelheid** (velocity) or **Versnelling** (acceleration).
+Open the settings icon and choose **Percent** or **Millimeters** for depth and stroke.
+Expand the motion chart to compare the live and expected trajectories. Select **Position**,
+**Velocity** or **Acceleration**.
 
 ![Absolute units with velocity](images/websocket-telemetry/2-live-absolute-velocity.png)
 
@@ -448,10 +450,10 @@ both variables unset for public builds. Never distribute a private image.
 
 ![Viewer in control](images/websocket-telemetry/7-control.png)
 
-In **Live**, choose **Bediening ontgrendelen** (unlock controls) and enter the code.
-With the machine stopped, use **Instellingen → Pincode wijzigen** to change it. The
+In **Live**, choose **Unlock controls** and enter the code.
+With the machine stopped, use **Settings → Change PIN** to change it. The
 browser waits for confirmation from the machine before updating a remembered PIN.
-The main button switches between **Start**, **Pauze** and **Hervat** (resume).
+The main button switches between **Start**, **Pause** and **Resume**.
 **Stop** is always separate. Pattern and setting
 changes apply to the machine. In **Live**, drag the rod tip with a mouse or
 finger to send `move` targets. Releasing sends the final position, which the machine
@@ -516,7 +518,7 @@ ws.onmessage = (ev) => {
 
 ## Position feedback and recovery
 
-On the RS485 build, **Instellingen → Torque · Kracht en herstel** adjusts the drive output ceiling
+On the RS485 build, **Settings → Torque · Force and recovery** adjusts the drive output ceiling
 (5–100%), recovery speed (5–40 mm/s), acceleration (50–300 mm/s²), following error
 (2–10 mm) and timeout without progress (250–1000 ms). The example above shows the
 defaults applied at every restart. These settings, feedback polling and recovery
@@ -571,12 +573,12 @@ Check the drive and clear the obstruction before restarting after a fault.
 
 **Using the built-in viewer on v2.2.4 or later**
 
-1. Open **Firmware** to see the running version and board. Select **Controleer op updates**
+1. Open **Firmware** to see the running version and board. Select **Check for updates**
    to check the latest GitHub release. The browser needs internet access for this check.
 2. Download the matching `-ota.bin` file or use a trusted local copy. Verify it against
    the release's `SHA256SUMS.txt`.
 3. Unlock the controls in **Live**, return to **Firmware**, and choose the file.
-4. Select **Stop en installeer OTA-update** and confirm. The viewer waits for the motor
+4. Select **Stop and install OTA update** and confirm. The viewer waits for the motor
    to switch off before uploading. Keep the OSSM powered until it restarts and check
    the version shown in the viewer.
 
