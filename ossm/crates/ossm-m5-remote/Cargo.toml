@@ -10,10 +10,10 @@ ossm = { package = "ossm-core", path = "../../core" }
 
 embassy-sync = { version = "0.7", default-features = false }
 embassy-time = { version = "0.5.1" }
-embassy-executor = { version = "0.9.1" }
-static_cell = "2.1.1"
+embassy-executor = { version = "0.9.1", optional = true }
+static_cell = { version = "2.1.1", optional = true }
 
-esp-radio = { version = "0.17.0", default-features = false, features = [
+esp-radio = { version = "0.17.0", optional = true, default-features = false, features = [
     "esp-now",
     "unstable",
     "wifi",
@@ -23,10 +23,20 @@ log = "0.4"
 portable-atomic = { version = "1", default-features = false }
 zerocopy = { version = "0.8", features = ["derive"] }
 
+[dev-dependencies]
+critical-section = { version = "1.2", features = ["std"] }
+embassy-futures = { version = "0.1", default-features = false }
+embassy-time = { version = "0.5", features = ["mock-driver", "generic-queue-32"] }
+sim-board = { path = "../../boards/sim-board" }
+sim-motor = { path = "../../drivers/sim-motor" }
+
 [features]
-esp32 = ["esp-radio/esp32"]
-esp32s2 = ["esp-radio/esp32s2"]
-esp32s3 = ["esp-radio/esp32s3"]
-esp32c2 = ["esp-radio/esp32c2"]
-esp32c3 = ["esp-radio/esp32c3"]
-esp32c6 = ["esp-radio/esp32c6"]
+# The ESP-NOW tasks; enabled by the chip features. Without them only the
+# protocol and the packet handling build, e.g. for the host tests.
+radio = ["dep:esp-radio", "dep:embassy-executor", "dep:static_cell"]
+esp32 = ["radio", "esp-radio/esp32"]
+esp32s2 = ["radio", "esp-radio/esp32s2"]
+esp32s3 = ["radio", "esp-radio/esp32s3"]
+esp32c2 = ["radio", "esp-radio/esp32c2"]
+esp32c3 = ["radio", "esp-radio/esp32c3"]
+esp32c6 = ["radio", "esp-radio/esp32c6"]

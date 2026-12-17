@@ -130,6 +130,19 @@ It also sends the DHCP hostname `ossm`, so depending on your router `ossm`, `oss
 
 - **M5 remote (ESP-NOW):** in home WiFi mode the radio uses the channel of your access point.
   The M5 remote must be on the same channel, which the M5 remote fork takes care of. Bluetooth availability depends on the Wi-Fi state described above.
+  - **Several remotes** can be paired at once: heartbeats and the Start/Stop acks go to every
+    paired remote, so each one shows the machine and whether it runs. Any of them controls it.
+  - **After the machine restarts**, a remote that was paired before is taken back as soon as
+    its next packet arrives (it sends to the machine's address, not by broadcast), so it gets
+    heartbeats and acks again without pressing *Connect*. The remote then sends its pattern and
+    settings again.
+  - **Firmware marker:** the machine's heartbeat carries command 30 (`PatternEngine`), which
+    the original protocol (OSSM-Stroke) does not have. The remote (2.3.0 and later) uses it to
+    switch to ossm-rs behaviour (the machine's pattern list by index, the fourth knob named per
+    pattern) and keeps the OSSM-Stroke behaviour otherwise. Older remotes ignore it.
+  - Only packets addressed to the machine (`target` 1) are acted on; the ESP-NOW protocol and
+    its tests are in `ossm/crates/ossm-m5-remote` (`cargo test -p ossm-m5-remote`).
+  - The M5 remote firmware for this fork has not been tested on hardware yet.
 - Up to 3 WebSocket clients at the same time (`MAX_CLIENTS` in `ossm/crates/web-telemetry`).
   The server has 2 more connections, so the viewer still loads while they are connected.
 - The board serves Live as one gzip-compressed HTML file with an `ETag`. Preview,

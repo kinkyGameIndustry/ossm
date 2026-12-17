@@ -1,0 +1,7 @@
+# The OSSM service as the M5 remote uses it (OSSM-M5-Remote src/ossm_link_codec.h)
+service 522b443a-4f53-534d-0001-420badbabe69
+pattern_list 522b443a-4f53-534d-3000-420badbabe69
+wifi_config 522b443a-4f53-534d-4000-420badbabe69
+wifi_status 522b443a-4f53-534d-4010-420badbabe69
+control_code 522b443a-4f53-534d-4020-420badbabe69
+access_key 522b443a-4f53-534d-4030-420badbabe69

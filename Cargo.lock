@@ -1524,7 +1524,9 @@ dependencies = [
 name = "ossm-m5-remote"
 version = "0.1.0"
 dependencies = [
+ "critical-section",
  "embassy-executor",
+ "embassy-futures",
  "embassy-sync 0.7.2",
  "embassy-time",
  "esp-radio",
@@ -1533,6 +1535,8 @@ dependencies = [
  "ossm-core",
  "pattern-engine",
  "portable-atomic",
+ "sim-board",
+ "sim-motor",
  "static_cell",
  "zerocopy",
 ]
